@@ -73,7 +73,7 @@ public:
     static void PostStartUp(void);
     static void Restart(void);
     static void CleanUp(void);
-    static Transformer::zScene *ReadInCarData(char *filename, Car::tObj *carObj, bool hostMemory = false);
+    static Transformer::zScene *ReadInCarData(char *filename, Car::tObj *carObj);
     static void CalcCarDimensions(Car::tObj *carObj, Transformer::zScene *scene, sint32 carType);
     static void DeInstantiate3DCar(Car::tObj *carObj);
     static void DeInstantiate3DCarMenu(Car::tObj *carObj);
@@ -87,7 +87,7 @@ public:
     static void MATRIX3DT_Copy(sint32 *from, sint32 *to);
     static sint32 PrepareRenderParts(Car::tObj *carObj, DRender::tView *Vi, sint32 detail, sint32 inside, matrixtdef *matrices, coorddef *positions, char *visible, bool fullDetail = false, const Transformer::zScene *scene = 0);
     static void InsertCarFacet(Car::tObj *carObj, DRender::tView *Vi);
-    static void ReadInCarTextureMenu(Car::tObj *carObj, char *bigfile, sint32 reload, sint32 player);
+    static void ReadInCarTextureMenu(Car::tObj *carObj, char *bigfile, sint32 reload, sint32 player, bool heapAllocated = false);
     static void InsertCarFacetMenu(Car::tObj *carObj, DRender::tView *Vi);
     static void InsertCarFacetII(Car::tObj *carObj);
     static void InsertCarFacetMenuII(Car::tObj *carObj, sint32 light);

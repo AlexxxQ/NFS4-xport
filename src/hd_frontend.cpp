@@ -18,7 +18,7 @@
 struct HdFrontendGeometry
 {
     const Transformer::zObj *source;
-    VID_VERTEX16 *vertices;
+    VID_VERTEXHD *vertices;
     uint32 count;
     VID_GEOMETRY *mesh;
     bool valid;
@@ -48,6 +48,7 @@ struct HdFrontendPass
     float y;
     uint32 color;
     uint32 environment[2];
+    const uint8 *highResPixels[6];
     bool valid;
     bool reflected;
 };
@@ -128,6 +129,8 @@ static sint32 menuX;
 static sint32 menuY;
 static VID_SHADER *menuShader;
 static VID_TEXTURE *menuMetadata;
+static VID_TEXTURE *menuHighResTextures;
+static const uint8 *menuHighResSource[4][6];
 static VID_MATERIAL *menuMaterials[2][6];
 static VID_SHADER *backdropShader;
 static VID_MATERIAL *backdropMaterials[6];
@@ -263,7 +266,7 @@ static bool hd_frontend_geometry(HdFrontendGeometry *part, const Transformer::zO
     }
     if (object->vertex == 0 || object->facet == 0)
         return false;
-    part->vertices = (VID_VERTEX16 *)calloc(object->numFacet * 3, sizeof(VID_VERTEX16));
+    part->vertices = (VID_VERTEXHD *)calloc(object->numFacet * 3, sizeof(VID_VERTEXHD));
     if (part->vertices == 0)
         return false;
     for (sint32 face = object->numFacet - 1; face >= 0; --face)
@@ -275,11 +278,16 @@ static bool hd_frontend_geometry(HdFrontendGeometry *part, const Transformer::zO
             return false;
         for (sint32 corner = 0; corner < 3; ++corner)
         {
-            VID_VERTEX16 *vertex = part->vertices + part->count++;
+            VID_VERTEXHD *vertex = part->vertices + part->count++;
             const COORD16 *position = object->vertex + ids[corner];
-            vertex->pos[0] = position->x;
-            vertex->pos[1] = position->y;
-            vertex->pos[2] = position->z;
+            if (object->vertex32 != 0)
+                memcpy(vertex->pos, object->vertex32 + ids[corner] * 3, sizeof(vertex->pos));
+            else
+            {
+                vertex->pos[0] = position->x;
+                vertex->pos[1] = position->y;
+                vertex->pos[2] = position->z;
+            }
             if (object->Nvertex != 0)
             {
                 const COORD16 *normal = object->Nvertex + ids[corner];
@@ -287,8 +295,25 @@ static bool hd_frontend_geometry(HdFrontendGeometry *part, const Transformer::zO
                 vertex->n[1] = normal->y;
                 vertex->n[2] = normal->z;
             }
-            vertex->uv[0] = uv[corner].u;
-            vertex->uv[1] = uv[corner].v;
+            if (object->uv32 != 0)
+            {
+                const float *exactUV = object->uv32 + face * 6 + corner * 2;
+                vertex->uv[0] = exactUV[0] * 256.0f;
+                vertex->uv[1] = exactUV[1] * 256.0f;
+                vertex->tex[3] = 32768;
+            }
+            else if (object->uv16 != 0)
+            {
+                const uint16 *exactUV = object->uv16 + face * 6 + corner * 2;
+                vertex->uv[0] = exactUV[0] * (256.0f / 65535.0f);
+                vertex->uv[1] = exactUV[1] * (256.0f / 65535.0f);
+                vertex->tex[3] = 32768;
+            }
+            else
+            {
+                vertex->uv[0] = uv[corner].u;
+                vertex->uv[1] = uv[corner].v;
+            }
             vertex->tex[0] = facet->textureIndex;
             vertex->tex[1] = (uint16)facet->flag;
         }
@@ -335,6 +360,7 @@ void hd_frontend_capture(Car::tObj *car, const Draw::CarCache *state)
         return;
     if (available > 51)
         available = 51;
+    sint32 variant = (car->render.inside & 0x11) != 0 ? 1 : car->render.medOnly != 0 && type < 28 ? 2 : 0;
     for (sint32 i = 0; i < available; ++i)
     {
         pass->metadata[i][0] = state->pmxStart[i].clut;
@@ -344,6 +370,15 @@ void hd_frontend_capture(Car::tObj *car, const Draw::CarCache *state)
         hd_texture_region(state->pmxStart + i, &region, false);
         memcpy(pass->metadata[198 + i], &region, sizeof(region));
         pass->metadata[141 + i][0] = (uint16)DrawC::gOverlay[i];
+        uint8 source = 255;
+        uint8 color = 255;
+        const uint8 *pixels = hd_car_highres_pixels(type, country, variant, i, &source, &color);
+        if (pixels != 0 && source < 6)
+        {
+            pass->highResPixels[source] = pixels;
+            if (color >= 16 || color == car->render.colorIndex)
+                pass->metadata[i][3] = (uint16)(source + 1);
+        }
     }
     for (sint32 i = 0; i < 90; ++i)
     {
@@ -683,23 +718,24 @@ static bool hd_frontend_backdrop_render(sint32 slot, uint32 layers = 7)
 }
 
 static const char menuVertex[] = "layout(location=0)in vec4 aPos;layout(location=1)in vec2 aUV;layout(location=3)in vec4 aN;layout(location=5)in uvec4 aTex;\n"
-                                 "uniform vec4 uDraw[11];uniform highp usampler2D uAux0;out vec2 vUV;out vec4 vColor;out float vDepth;out vec2 vFog;flat out uvec4 vMenuTex;flat out ivec4 vRegion;smooth out vec3 vMenuNormal;flat out uint vMenuFacet;\n"
+                                 "uniform vec4 uDraw[11];uniform highp usampler2D uAux0;out vec2 vUV;out vec2 vHDUV;flat out uint vMenuUV16;out vec4 vColor;out float vDepth;out vec2 vFog;flat out uvec4 vMenuTex;flat out ivec4 vRegion;smooth out vec3 vMenuNormal;flat out uint vMenuFacet;\n"
                                  "uvec4 meta(uint i){return texelFetch(uAux0,ivec2(int(i),int(uDraw[3].w)),0);}\n"
                                  "void main(){vec4 p=vec4(aPos.xyz,1.0);vec3 c=vec3(dot(uDraw[0],p),dot(uDraw[1],p),dot(uDraw[2],p));uint index=aTex.x;uint mode=uint(uDraw[4].w)&9u;uint flags=(mode&8u)!=0u?meta(141u+index).x:0u;\n"
                                  "flags=(aTex.y&32768u)!=0u?flags>>8:flags&255u;if((aTex.y&1008u)!=0u){flags&=(aTex.y&4095u)>>4;if(flags!=0u){while((flags&3u)==0u)flags>>=2;}}\n"
                                  "uint which=flags&3u;ivec2 offset=ivec2(0);if(which!=0u){uvec4 o=meta(51u+index*3u+which-1u);int d=int(o.x);if(d>=32768)d-=65536;index=uint(int(index)+d);offset=ivec2(o.yz);}\n"
                                  "uvec4 settings=meta(192u);uvec4 info=index<settings.z?meta(index):uvec4(0u);if(which==0u&&mode==0u){if((uint(uDraw[4].w)&2u)!=0u){if((aTex.y&1u)==0u)offset=ivec2(settings.xy);}else if((info.z&127u)!=0u){uvec4 license=meta(194u);offset=(info.z&2u)!=0u?ivec2(license.zw):ivec2(license.xy);}}\n"
-                                 "vUV=vec2(uvec2(ivec2(aUV)+offset)&uvec2(255u))+vec2(0.5);vColor=vec4(mode==8u&&(flags&128u)!=0u?vec3(128.0/255.0):uDraw[4].rgb,1.0);vMenuTex=uvec4(info.xy,mode==0u?((uint(uDraw[4].w)&2u)!=0u?aTex.y&1u:0u):(mode&8u)!=0u?aTex.y&1u:0u,index<settings.z?1u:0u);vRegion=index<settings.z?ivec4(meta(198u+index)):ivec4(0);\n"
+                                 "bool uv16=(aTex.w&32768u)!=0u&&mode==0u&&which==0u;vMenuUV16=uv16?1u:0u;vHDUV=uv16?(aUV+vec2(offset))/256.0:vec2(0.0);"
+                                 "vUV=uv16?mod(aUV*(255.0/256.0)+vec2(offset),256.0)+vec2(0.5):vec2(uvec2(ivec2((aTex.w&32768u)!=0u?round(aUV*(255.0/256.0)):aUV)+offset)&uvec2(255u))+vec2(0.5);vColor=vec4(mode==8u&&(flags&128u)!=0u?vec3(128.0/255.0):uDraw[4].rgb,1.0);vMenuTex=uvec4(info.xy,mode==0u?((uint(uDraw[4].w)&2u)!=0u?aTex.y&1u:0u):(mode&8u)!=0u?aTex.y&1u:0u,index<settings.z?1u:0u);if(info.w>0u&&info.w<=6u)vMenuTex.w|=2u|(info.w<<2);vRegion=index<settings.z?ivec4(meta(198u+index)):ivec4(0);\n"
                                  "vMenuNormal=aN.xyz;vMenuFacet=aTex.y;\n"
                                  "vDepth=c.z;vFog=vec2(0.0);gl_Position=vec4(c.x*uDraw[3].x+c.z*uDraw[3].y,c.z*uDraw[3].z-c.y*uDraw[9].w,1.0000305*c.z-2.0000305,c.z);gl_Position.xy=gl_Position.xy*uDraw[10].xy+gl_Position.w*uDraw[10].zw;}\n";
 
-static const char menuFragment[] = "flat in uvec4 vMenuTex;flat in ivec4 vRegion;smooth in vec3 vMenuNormal;flat in uint vMenuFacet;uniform vec4 uDraw[11];uniform highp usampler2D uAux0;\n" VID_PSX_SAMPLING_GLSL HD_VRAM_WORD_GLSL HD_PSX_COLOR_GLSL "uvec4 menuMeta(uint id){return texelFetch(uAux0,ivec2(int(id),int(uDraw[3].w)),0);}\n"
+static const char menuFragment[] = "flat in uvec4 vMenuTex;flat in ivec4 vRegion;flat in uint vMenuUV16;in vec2 vHDUV;smooth in vec3 vMenuNormal;flat in uint vMenuFacet;uniform vec4 uDraw[11];uniform highp usampler2D uAux0;uniform highp sampler2DArray uAux4;\n" VID_PSX_SAMPLING_GLSL HD_VRAM_WORD_GLSL HD_PSX_COLOR_GLSL "uvec4 menuMeta(uint id){return texelFetch(uAux0,ivec2(int(id),int(uDraw[3].w)),0);}\n"
                                    "void main(){vec2 uv=vUV;vec3 tint=vColor.rgb;uvec4 tex=vMenuTex;ivec4 region=vRegion;if(uDraw[5].x>0.5){vec3 n=vec3(dot(uDraw[6].xyz,vMenuNormal),dot(uDraw[7].xyz,vMenuNormal),dot(uDraw[8].xyz,vMenuNormal));uvec4 e=menuMeta(193u);"
                                    "uv=vec2(n.x,abs(n.z))+vec2(e.z+64u,e.w)+vec2(0.5);region=ivec4(menuMeta(195u));"
                                    "if(region.z>0&&region.w>0)uv=clamp(uv,vec2(region.xy)+vec2(0.5),vec2(region.xy+region.zw)-vec2(0.5));else uv=mod(uv-vec2(0.5),vec2(256.0))+vec2(0.5);"
-                                   "tint=(vMenuFacet&4u)!=0u?uDraw[9].rgb:uDraw[5].yzw;tex=uvec4(e.xy,1u,1u);}if(tex.w==0u)discard;uint word=vidPsxDecode(tex.y,tex.x,ivec2(floor(uv)));if(word==0u)discard;uint pass=uint(uParams[0].x);bool semi=tex.z!=0u;bool stp=(word&32768u)!=0u;\n"
+                                   "tint=(vMenuFacet&4u)!=0u?uDraw[9].rgb:uDraw[5].yzw;tex=uvec4(e.xy,1u,1u);}if((tex.w&1u)==0u)discard;uint word=vidPsxDecode(tex.y,tex.x,ivec2(floor(uv)));if(word==0u&&(tex.w&2u)==0u)discard;uint pass=uint(uParams[0].x);bool semi=tex.z!=0u;bool stp=(word&32768u)!=0u;\n"
                                    "if(pass==0u){if(semi)discard;}else if(pass==1u){if(!semi||stp)discard;}else{if(!semi||!stp||((tex.y>>5)&3u)!=pass-2u)discard;}\n"
-                                   "vec4 color=hdPsxColor(uv,tex.y,tex.x,region,pass==0u?0u:pass==1u?1u:2u,word);outColor=vec4(clamp(color.rgb*tint*(255.0/128.0),0.0,1.0),uParams[0].y);}\n";
+                                   "vec4 color=hdPsxColor(uv,tex.y,tex.x,region,pass==0u?0u:pass==1u?1u:2u,word);if((tex.w&2u)!=0u){bool exactHD=vMenuUV16!=0u&&uDraw[5].x<=0.5;vec2 p=exactHD?vHDUV*512.0:uv*2.0+vec2(0.5);if(!exactHD&&region.z>0&&region.w>0)p=clamp(p,vec2(region.xy)*2.0+vec2(0.5),vec2(region.xy+region.zw)*2.0-vec2(0.5));float layer=uDraw[3].w*6.0+float(((tex.w>>2)&7u)-1u);color=texture(uAux4,vec3(p/512.0,layer));}if(color.a==0.0)discard;outColor=vec4(clamp(color.rgb*tint*(255.0/128.0),0.0,1.0),uParams[0].y);}\n";
 
 static bool hd_frontend_resources(void)
 {
@@ -715,11 +751,19 @@ static bool hd_frontend_resources(void)
         menuMetadata = vid_tex_create_fmt(256, 4, VID_RGBA16UI);
         menuUploadRevision = ~menuRevision;
     }
-    if (menuShader == 0 || menuMetadata == 0)
+    if (menuHighResTextures == 0)
+    {
+        menuHighResTextures = vid_tex_create_array(512, 512, 24);
+        if (menuHighResTextures != 0)
+            vid_tex_commit(menuHighResTextures);
+    }
+    if (menuShader == 0 || menuMetadata == 0 || menuHighResTextures == 0)
         return false;
     if (menuUploadRevision != menuRevision || menuUploadSampling != hd_texture_filtering_enabled)
     {
         uint16 *data = (uint16 *)vid_tex_data(menuMetadata);
+        uint8 *atlas = vid_tex_data(menuHighResTextures);
+        bool atlasChanged = false;
         for (sint32 i = 0; i < menuCompleteCount; ++i)
         {
             memcpy(data + i * 256 * 4, menuComplete[i].metadata, sizeof(menuComplete[i].metadata));
@@ -729,7 +773,25 @@ static bool hd_frontend_resources(void)
                 memset(data + (i * 256 + 195) * 4, 0, 4 * sizeof(*data));
             }
         }
+        for (sint32 i = 0; i < 4; ++i)
+        {
+            for (sint32 page = 0; page < 6; ++page)
+            {
+                const uint8 *source = i < menuCompleteCount ? menuComplete[i].highResPixels[page] : 0;
+                if (source == menuHighResSource[i][page])
+                    continue;
+                uint8 *layer = atlas + (size_t)(i * 6 + page) * 512 * 512 * 4;
+                if (source != 0)
+                    memcpy(layer, source, 512 * 512 * 4);
+                else
+                    memset(layer, 0, 512 * 512 * 4);
+                menuHighResSource[i][page] = source;
+                atlasChanged = true;
+            }
+        }
         vid_tex_commit(menuMetadata);
+        if (atlasChanged)
+            vid_tex_commit(menuHighResTextures);
         menuUploadRevision = menuRevision;
         menuUploadSampling = hd_texture_filtering_enabled;
     }
@@ -744,6 +806,8 @@ static bool hd_frontend_resources(void)
                 VID_MATERIAL_DATA *data = vid_mat_data(material);
                 data->texture = vram;
                 data->aux[0] = menuMetadata;
+                data->aux[4] = menuHighResTextures;
+                data->aux_filter[4] = VID_FILTER_LINEAR;
                 data->shader = menuShader;
                 data->params[0] = (float)pass;
                 data->params[1] = pass == 2 ? 0.5f : pass == 5 ? 0.25f : 1.0f;
@@ -869,10 +933,10 @@ static bool hd_frontend_car(sint32 index)
             continue;
         if (part->mesh == 0)
         {
-            part->mesh = vid_mesh_create_16(part->count);
+            part->mesh = vid_mesh_create_hd(part->count);
             if (part->mesh == 0)
                 return false;
-            memcpy(vid_mesh_data_16(part->mesh), part->vertices, part->count * sizeof(*part->vertices));
+            memcpy(vid_mesh_data_hd(part->mesh), part->vertices, part->count * sizeof(*part->vertices));
             vid_mesh_commit(part->mesh);
             vid_mesh_static(part->mesh);
         }
@@ -881,7 +945,7 @@ static bool hd_frontend_car(sint32 index)
             uint32 sum = 0;
             for (sint32 corner = 0; corner < 3; ++corner)
             {
-                const sint16 *position = part->vertices[first + corner].pos;
+                const float *position = part->vertices[first + corner].pos;
                 float depth = source->matrices[partIndex][2][3];
                 for (sint32 axis = 0; axis < 3; ++axis)
                     depth += source->matrices[partIndex][2][axis] * position[axis];
@@ -1088,8 +1152,11 @@ void hd_frontend_release(void)
             menuMaterials[mirror][pass] = 0;
         }
     vid_tex_free(menuMetadata);
+    vid_tex_free(menuHighResTextures);
     vid_shader_free(menuShader);
     menuMetadata = 0;
+    menuHighResTextures = 0;
+    memset(menuHighResSource, 0, sizeof(menuHighResSource));
     menuShader = 0;
     for (sint32 i = 0; i < 4; ++i)
         for (sint32 kind = 0; kind < 3; ++kind)

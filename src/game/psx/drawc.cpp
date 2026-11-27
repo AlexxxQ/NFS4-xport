@@ -657,7 +657,7 @@ void DrawC::Prim(matrixtdef *m, coorddef *t, Transformer::zObj *obj, Transformer
     {
         gte_SetRotMatrix(&gMatA);
         gte_SetTransMatrix(&gMatA);
-        sint32 count = obj->numVertex;
+        sint32 count = obj->numVertex < Draw::CarCache::CarVertexCapacity ? obj->numVertex : Draw::CarCache::CarVertexCapacity;
         for (sint32 i = 0; i < count; ++i)
         {
             sd->vt0 = Nvertice[i];
@@ -691,7 +691,7 @@ void DrawC::Prim(matrixtdef *m, coorddef *t, Transformer::zObj *obj, Transformer
     gte_SetRotMatrix(&sd->matB);
     gte_SetTransMatrix(&sd->matB);
     COORD16 *vertice = obj->vertex;
-    sint32 count = obj->numVertex;
+    sint32 count = obj->numVertex < Draw::CarCache::CarVertexCapacity ? obj->numVertex : Draw::CarCache::CarVertexCapacity;
     for (sint32 i = 0; i < count; ++i)
         sd->tV[i].vt = vertice[i];
     sint32 renderMode = envmap & 9;
@@ -1011,7 +1011,7 @@ void DrawC::PrimClip(matrixtdef *m, coorddef *t, Transformer::zObj *obj, Transfo
     {
         gte_SetRotMatrix(&gMatA);
         gte_SetTransMatrix(&gMatA);
-        sint32 count = obj->numVertex;
+        sint32 count = obj->numVertex < Draw::CarCache::CarVertexCapacity ? obj->numVertex : Draw::CarCache::CarVertexCapacity;
         for (sint32 i = 0; i < count; ++i)
         {
             sd->vt0 = Nvertice[i];
@@ -1043,7 +1043,7 @@ void DrawC::PrimClip(matrixtdef *m, coorddef *t, Transformer::zObj *obj, Transfo
     gte_SetRotMatrix(&sd->matB);
     gte_SetTransMatrix(&sd->matB);
     COORD16 *vertice = obj->vertex;
-    sint32 count = obj->numVertex;
+    sint32 count = obj->numVertex < Draw::CarCache::CarVertexCapacity ? obj->numVertex : Draw::CarCache::CarVertexCapacity;
     for (sint32 i = 0; i < count; ++i)
     {
         sd->tV[i].vt = vertice[i];
@@ -1439,7 +1439,7 @@ void DrawC::PrimMenu(matrixtdef *m, coorddef *t, Transformer::zObj *obj, Transfo
     {
         gte_SetRotMatrix(&gMatA);
         gte_SetTransMatrix(&gMatA);
-        sint32 count = obj->numVertex;
+        sint32 count = obj->numVertex < Draw::CarCache::CarVertexCapacity ? obj->numVertex : Draw::CarCache::CarVertexCapacity;
         for (sint32 i = 0; i < count; ++i)
         {
             sd->vt0 = Nvertice[i];
@@ -1473,7 +1473,7 @@ void DrawC::PrimMenu(matrixtdef *m, coorddef *t, Transformer::zObj *obj, Transfo
     gte_SetRotMatrix(&sd->matB);
     gte_SetTransMatrix(&sd->matB);
     COORD16 *vertice = obj->vertex;
-    sint32 count = obj->numVertex;
+    sint32 count = obj->numVertex < Draw::CarCache::CarVertexCapacity ? obj->numVertex : Draw::CarCache::CarVertexCapacity;
     for (sint32 i = 0; i < count; ++i)
         sd->tV[i].vt = vertice[i];
     for (sint32 i = obj->numFacet - 1; i >= 0; --i)

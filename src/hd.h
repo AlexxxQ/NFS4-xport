@@ -295,6 +295,7 @@ void hd_capture_pause(void);
 void hd_og_presented(void);
 bool hd_pause_preview(void);
 bool hd_car_pose(sint32 slot, float phase, MATRIXF *matrix);
+const uint8 *hd_car_highres_pixels(sint32 type, sint32 country, sint32 variant, sint32 texture, uint8 *source, uint8 *color);
 bool hd_view_pose(sint32 player, float phase, MATRIXF *matrix, HdViewPose *view);
 
 #endif

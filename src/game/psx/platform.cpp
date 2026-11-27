@@ -124,7 +124,7 @@ void nfs2eacinit(void)
     ResetCallback();
     ResetGraph(3);
     initjoy(2);
-    XPORT_UNPLACED::FILE::init(10, 800, 48);
+    XPORT_UNPLACED::FILE::init(64, 800, 48);
 }
 
 void Platform::DebuggerPollHost(void)

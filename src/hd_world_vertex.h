@@ -6,7 +6,7 @@
     "layout(location=2) in vec4 aColor;\n" \
     "layout(location=3) in vec4 aN; layout(location=4) in vec4 aExtra;\nuniform vec4 uDraw[26];\n" attributes HD_LIGHTING_VERTEX_GLSL "uniform highp usampler2D uAux0; uniform highp usampler2D uAux1;\n" \
     "out vec2 vUV; out vec4 vColor; out float vDepth; out vec2 vFog;out vec3 vAtmospherePosition;flat out float vFaceDirection;\n" \
-    "flat out uvec4 vPmx; flat out uvec2 vWindow;flat out ivec4 vRegion;\n" \
+    "flat out uvec4 vPmx; flat out uvec4 vMipPmx;flat out uvec2 vWindow;flat out ivec4 vRegion;flat out ivec4 vMipRegion;out vec2 vMipUV;\n" \
     "uvec4 meta(uint index){return texelFetch(uAux0,ivec2(int(index&255u),int(index>>8)),0);}\n" \
     "uniform highp usampler2D uAux2; uniform highp usampler2D uAux3; uniform sampler2D uAux4;\n" \
     "uint nightIndex(uint light,vec3 p){vec4 v=vec4(p,1.0);\n" \
@@ -31,8 +31,9 @@
     "\n" \
     "uvec4 uv=meta(base); uint packedUV=uv[int(aTex.y)];\n" \
     "vUV=vec2(float(packedUV&255u),float(packedUV>>8))+vec2(0.5);\n" \
+    "uvec4 mipUV=meta(base+3u);uint packedMipUV=mipUV[int(aTex.y)];vMipUV=vec2(float(packedMipUV&255u),float(packedMipUV>>8))+vec2(0.5);uvec4 mipInfo=meta(base+4u);\n" \
     "if(info.x==65535u)info.x=texelFetch(uAux1,ivec2(0,int(info.z)),0).x;\n" \
-    "vPmx=info;vRegion=ivec4(meta(base+2u));\n" \
+    "if(mipInfo.x==65535u)mipInfo.x=texelFetch(uAux1,ivec2(0,int(mipInfo.z)),0).x;vPmx=info;vRegion=ivec4(meta(base+2u));vMipPmx=mipInfo;vMipRegion=ivec4(meta(base+5u));\n" \
     "uvec2 lo=uvec2(uv.x&255u,uv.x>>8);uvec2 hi=uvec2(uv.w&255u,uv.w>>8);\n" \
     "uvec2 size=uvec2(abs(ivec2(hi)-ivec2(lo)))+uvec2(1u);\n" \
     "vWindow=(flags&128u)!=0u?(~(size-uvec2(1u)))&uvec2(248u):uvec2(0u);\n" \

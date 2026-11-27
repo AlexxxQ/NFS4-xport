@@ -224,6 +224,8 @@ uint32 XPORT_UNPLACED::FILE::open(const char *name, sint32 mode, sint32 priority
 {
     FUNCTION_MARKER(0x800EC36C, "NFS4.EXE");
     NativeFileOperation *operation = reserveop();
+    if (operation == 0)
+        return 0;
     operation->userData = userData;
     operation->offset = mode;
     operation->priority = priority;
@@ -233,6 +235,8 @@ uint32 XPORT_UNPLACED::FILE::open(const char *name, sint32 mode, sint32 priority
     {
         operation->error = 2;
         iFILE_perror(operation);
+        operation->status = -2;
+        return operation->key;
     }
     (void)strlen(name);
     strncpy(operation->file->name, name, 64);

@@ -52,7 +52,9 @@ struct Draw::CarCache
     sint16 dvy1;
     sint16 dvx2;
     sint16 dvy2;
-    Draw::CarVertex tV[96];
+    // GEO facet vertex indices are unsigned bytes.
+    enum { CarVertexCapacity = 256 };
+    Draw::CarVertex tV[CarVertexCapacity];
     COORD16 vt3;
     uint8 u3;
     uint8 v3;

@@ -201,14 +201,14 @@ void R3DCar::CleanUp(void)
         if (LoadedScenePointer[0][i] != 0)
         {
             hd_car_normals_forget(LoadedScenePointer[0][i]);
-            purgememadr(LoadedScenePointer[0][i]);
+            free(LoadedScenePointer[0][i]);
             LoadedScenePointer[0][i] = 0;
             LoadedSceneCounter[0][i] = 0;
         }
         if (LoadedScenePointer[1][i] != 0)
         {
             hd_car_normals_forget(LoadedScenePointer[1][i]);
-            purgememadr(LoadedScenePointer[1][i]);
+            free(LoadedScenePointer[1][i]);
             LoadedScenePointer[1][i] = 0;
             LoadedSceneCounter[1][i] = 0;
         }
@@ -242,7 +242,7 @@ void R3DCar::CleanUp(void)
     }
 }
 
-Transformer::zScene *R3DCar::ReadInCarData(char *filename, Car::tObj *carObj, bool hostMemory)
+Transformer::zScene *R3DCar::ReadInCarData(char *filename, Car::tObj *carObj)
 {
     FUNCTION_MARKER(0x800AE0A8, "NFS4.EXE");
     char infilename[15];
@@ -250,16 +250,14 @@ Transformer::zScene *R3DCar::ReadInCarData(char *filename, Car::tObj *carObj, bo
     strcat(infilename, ".geo");
     sint32 offset = 0x24C;
     char *filestart = locatebig(BigFile, infilename);
-    sint32 filesize;
+    sint32 filesize = 0;
     locatebigentry(BigFile, infilename, 0, 0, &filesize);
-    if (filesize < offset)
+    if (filestart == 0 || filesize < offset)
         abort();
     sint32 nativeBytes = (sint32)(sizeof(Transformer::zScene) + 57 * sizeof(Transformer::zObj));
-    Transformer::zScene *scene = static_cast<Transformer::zScene *>(hostMemory ? malloc(filesize + nativeBytes) : reservememadr(infilename, filesize + nativeBytes, 0));
+    Transformer::zScene *scene = static_cast<Transformer::zScene *>(malloc((size_t)filesize + nativeBytes));
     if (scene == 0)
     {
-        if (hostMemory)
-            return 0;
         abort();
     }
     Transformer::zObj *objects = reinterpret_cast<Transformer::zObj *>(scene + 1);
@@ -282,6 +280,9 @@ Transformer::zScene *R3DCar::ReadInCarData(char *filename, Car::tObj *carObj, bo
         Nobj->vertex = 0;
         Nobj->Nvertex = 0;
         Nobj->facet = 0;
+        Nobj->uv16 = 0;
+        Nobj->uv32 = 0;
+        Nobj->vertex32 = 0;
         offset += 28;
         scene->obj[i] = Nobj;
         if (i == 39)
@@ -356,6 +357,66 @@ Transformer::zScene *R3DCar::ReadInCarData(char *filename, Car::tObj *carObj, bo
             Nobj->facet = reinterpret_cast<Transformer::zFacet *>(rawData + offset);
             offset += Nobj->numFacet * 12;
         }
+    }
+    // Optional Blender/HD UV extension appended to GEO. Legacy files stop
+    // after the 57 object records and continue using byte-sized facet UVs.
+    static const char uv16Magic[8] = {'N', 'F', 'S', 'U', 'V', '1', '6', '\0'};
+    if (offset <= filesize - 16 && memcmp(rawData + offset, uv16Magic, sizeof(uv16Magic)) == 0)
+    {
+        uint16 version = 0, objectCount = 0;
+        uint32 payloadSize = 0;
+        memcpy(&version, rawData + offset + 8, sizeof(version));
+        memcpy(&objectCount, rawData + offset + 10, sizeof(objectCount));
+        memcpy(&payloadSize, rawData + offset + 12, sizeof(payloadSize));
+        uint32 cursor = (uint32)offset + 16;
+        uint32 payloadEnd = cursor;
+        uint32 uvOffsets[57];
+        bool valid = (version == 1 || version == 2) && objectCount == 57 && cursor <= (uint32)filesize &&
+                     payloadSize == (uint32)filesize - cursor;
+        if (valid)
+            payloadEnd = cursor + payloadSize;
+        uint32 vertexOffsets[57] = {};
+        for (sint32 i = 0; valid && i < 57; ++i)
+        {
+            if (version == 2)
+            {
+                if (cursor > payloadEnd || payloadEnd - cursor < 2) { valid = false; break; }
+                uint16 vertexCount = 0;
+                memcpy(&vertexCount, rawData + cursor, sizeof(vertexCount));
+                cursor += 2;
+                if (vertexCount != objects[i].numVertex || vertexCount > (payloadEnd - cursor) / (3 * sizeof(float))) { valid = false; break; }
+                vertexOffsets[i] = cursor;
+                cursor += (uint32)vertexCount * 3 * sizeof(float);
+            }
+            if (cursor > payloadEnd || payloadEnd - cursor < 2)
+            {
+                valid = false;
+                break;
+            }
+            uint16 facetCount = 0;
+            memcpy(&facetCount, rawData + cursor, sizeof(facetCount));
+            cursor += 2;
+            uint32 faceStride = version == 2 ? 6 * sizeof(float) : 12;
+            if (facetCount != objects[i].numFacet || facetCount > (payloadEnd - cursor) / faceStride)
+            {
+                valid = false;
+                break;
+            }
+            uvOffsets[i] = cursor;
+            cursor += (uint32)facetCount * faceStride;
+        }
+        valid = valid && cursor == payloadEnd;
+        if (valid)
+            for (sint32 i = 0; i < 57; ++i)
+            {
+                if (version == 2)
+                {
+                    objects[i].vertex32 = reinterpret_cast<const float *>(rawData + vertexOffsets[i]);
+                    objects[i].uv32 = reinterpret_cast<const float *>(rawData + uvOffsets[i]);
+                }
+                else if (objects[i].numFacet != 0)
+                    objects[i].uv16 = reinterpret_cast<const uint16 *>(rawData + uvOffsets[i]);
+            }
     }
     return scene;
 }
@@ -506,7 +567,7 @@ void R3DCar::DeInstantiate3DCarMenu(Car::tObj *carObj)
         if (count == 0)
         {
             hd_car_normals_forget(LoadedScenePointer[countryFlag][currentCarType]);
-            purgememadr(LoadedScenePointer[countryFlag][currentCarType]);
+            free(LoadedScenePointer[countryFlag][currentCarType]);
             LoadedScenePointer[countryFlag][currentCarType] = 0;
         }
         CarIO::ReleaseCarCluts(carObj);
@@ -546,10 +607,19 @@ char *R3DCar::LoadFileAdr(char *name)
 {
     FUNCTION_MARKER(0x800AEE50, "NFS4.EXE");
     sint32 size = filesize(name);
-    static char allocationName[] = "bigfile";
-    char *buf = Platform::TempReserveMemory(size, allocationName);
-    loadfileatadr(name, buf);
-    return buf;
+    if (size <= 0)
+        return 0;
+    // Car VIVs with embedded HD pages can exceed the game's managed memory
+    // pool. Keep the archive in the process heap while its GEO/PSH members load.
+    char *buffer = static_cast<char *>(malloc(size));
+    if (buffer == 0)
+        return 0;
+    if (loadfileatadr(name, buffer) == 0)
+    {
+        free(buffer);
+        return 0;
+    }
+    return buffer;
 }
 
 void R3DCar::GetCarName(char *filename, sint32 carType, sint32 country)
@@ -634,6 +704,11 @@ void R3DCar::Instantiate3DCar(Car::tObj *carObj, sint32 index)
         strcat(bigname, "s");
     strcat(bigname, ".viv");
     BigFile = LoadFileAdr(bigname);
+    if (BigFile == 0)
+    {
+        carObj->render.detail = -1;
+        return;
+    }
     strcpy(workFile, filename);
     if ((carObj->render.inside & 1) != 0)
         strcat(workFile, "h");
@@ -749,11 +824,12 @@ void R3DCar::Instantiate3DCar(Car::tObj *carObj, sint32 index)
             char *originalArchive = BigFile;
             BigFile = fullArchive;
             Car::tObj renderCar = *carObj;
-            FullDetailScene[country][carType] = ReadInCarData(filename, &renderCar, true);
+            FullDetailScene[country][carType] = ReadInCarData(filename, &renderCar);
             BigFile = originalArchive;
             free(fullArchive);
         }
     }
+    free(BigFile);
     BigFile = 0;
 }
 
@@ -1408,7 +1484,7 @@ void R3DCar::InsertCarFacet(Car::tObj *carObj, DRender::tView *Vi)
         shadowFlag = 0;
 }
 
-void R3DCar::ReadInCarTextureMenu(Car::tObj *carObj, char *bigfile, sint32 reload, sint32 player)
+void R3DCar::ReadInCarTextureMenu(Car::tObj *carObj, char *bigfile, sint32 reload, sint32 player, bool heapAllocated)
 {
     FUNCTION_MARKER(0x800B0DB0, "NFS4.EXE");
     char filename[10];
@@ -1473,7 +1549,10 @@ void R3DCar::ReadInCarTextureMenu(Car::tObj *carObj, char *bigfile, sint32 reloa
         Texture::CarColor = (uint16)carObj->render.colorIndex & 7;
         Texture::ProcessPaletteCopy(palCopy, 0, palNum);
     }
-    purgememadr(bigfile);
+    if (heapAllocated)
+        free(bigfile);
+    else
+        purgememadr(bigfile);
 }
 
 void R3DCar::InsertCarFacetMenu(Car::tObj *carObj, DRender::tView *Vi)
@@ -1484,6 +1563,7 @@ void R3DCar::InsertCarFacetMenu(Car::tObj *carObj, DRender::tView *Vi)
     sint32 countryFlag = (uint8)carObj->render.currentCountry >> 7;
     sint32 rightHandDrive = 0;
     bool changeCar = false;
+    bool bigFileHeapAllocated = false;
     if (carType < 28)
     {
         rightHandDrive = carType == -1 ? (sint8)RecessedLight[27] : (sint8)ForceDriveSide[carType];
@@ -1562,17 +1642,34 @@ void R3DCar::InsertCarFacetMenu(Car::tObj *carObj, DRender::tView *Vi)
                     if (carObj->render.newCarType == carType && (uint8)carObj->render.newCountry == carObj->carInfo->Country)
                     {
                         BigFile = getasyncreadadr(carObj->async_handle);
-                        if (BigFile == 0)
-                            break;
                         carObj->async_handle = 0;
-                        if (status == -1)
+                        aSyncLoading = -1;
+                        if (status == -1 || BigFile == 0)
                         {
-                            purgememadr(BigFile);
+                            if (BigFile != 0)
+                                purgememadr(BigFile);
                             BigFile = 0;
-                            carObj->render.newCarType = (sint16)((uint16)carObj->render.newCarType | 0x80);
+                            char filename[10];
+                            char bigname[100];
+                            sprintf(filename, "zz%s", GameSetup::gCarNames[carType]);
+                            if (cop_flag)
+                            {
+                                sint32 index = (uint8)CopIndex[carType - 22][carObj->carInfo->Country];
+                                filename[2] = CopCountry[index];
+                            }
+                            strcpy(bigname, Paths_Paths[24]);
+                            strcat(bigname, filename);
+                            if ((carObj->render.inside & 0x10) != 0)
+                                strcat(bigname, "h");
+                            strcat(bigname, ".viv");
+                            BigFile = LoadFileAdr(bigname);
+                            bigFileHeapAllocated = (BigFile != 0);
+                            if (BigFile == 0)
+                            {
+                                carObj->render.newCarType = (sint16)((uint16)carObj->render.newCarType | 0x80);
+                                break;
+                            }
                         }
-                        else
-                            aSyncLoading = -1;
                     }
                     else
                     {
@@ -1604,7 +1701,7 @@ void R3DCar::InsertCarFacetMenu(Car::tObj *carObj, DRender::tView *Vi)
                     if (count == 0)
                     {
                         hd_car_normals_forget(LoadedScenePointer[countryFlag][currentCarType]);
-                        purgememadr(LoadedScenePointer[countryFlag][currentCarType]);
+                        free(LoadedScenePointer[countryFlag][currentCarType]);
                         LoadedScenePointer[countryFlag][currentCarType] = 0;
                     }
                 }
@@ -1629,14 +1726,15 @@ void R3DCar::InsertCarFacetMenu(Car::tObj *carObj, DRender::tView *Vi)
                 if (LoadedScenePointer[countryFlag][carType] != 0)
                 {
                     hd_car_normals_forget(LoadedScenePointer[countryFlag][carType]);
-                    purgememadr(LoadedScenePointer[countryFlag][carType]);
+                    free(LoadedScenePointer[countryFlag][carType]);
                     LoadedScenePointer[countryFlag][carType] = 0;
                 }
                 LoadedScenePointer[countryFlag][carType] = ReadInCarData(workFile, carObj);
                 LoadedSceneCounter[countryFlag][carType] = (char)((uint8)LoadedSceneCounter[countryFlag][carType] + 1U);
                 CalcCarDimensions(carObj, LoadedScenePointer[countryFlag][carType], carType);
-                ReadInCarTextureMenu(carObj, BigFile, reload, Vi->player);
+                ReadInCarTextureMenu(carObj, BigFile, reload, Vi->player, bigFileHeapAllocated);
                 BigFile = 0;
+                bigFileHeapAllocated = false;
                 changeCar = true;
             }
         } while (false);

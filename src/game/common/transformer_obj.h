@@ -13,6 +13,9 @@ struct Transformer::zObj
     COORD16 *vertex;
     COORD16 *Nvertex;
     Transformer::zFacet *facet;
+    const uint16 *uv16;
+    const float *uv32;
+    const float *vertex32;
 };
 
 #endif
