@@ -160,7 +160,11 @@ bool SaveGame(sint16 player)
     if (readResult == 0)
         InitializeNativeSave(&file);
     for (sint32 i = 0; i < 2; ++i)
+#if defined(XPORT_WEB_PAD_ANALOG_DEFAULT)
+        frontEnd.AnalogOn[i] = 1;
+#else
         frontEnd.AnalogOn[i] = gPadinfo.buf[i * 4].ID == 0x73;
+#endif
     tMemCardData memCardData = { 0 };
     memcpy(&memCardData.frontEnd, &frontEnd, 0x450);
     if (player != 0)
