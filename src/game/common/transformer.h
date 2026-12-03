@@ -43,6 +43,7 @@ public:
     {
         zObj *obj[57];
         zOverlay overlay[90];
+        zScene *hdScene;
     };
 
 };

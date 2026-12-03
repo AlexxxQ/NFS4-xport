@@ -1,10 +1,12 @@
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "xport.h"
 #include "hd_frontend.h"
 #include "hd_ui.h"
 #include "psx.h"
+#include "psx_gpu.h"
 #include "eaclib/psx/eaclib.h"
 #include "eaclib/psx/globals.h"
 #include "eaclib/psx/pad.h"
@@ -92,13 +94,19 @@ void InitializeSpinningCars(void)
     rendering3DEnvironmentInitialized = 1;
 }
 
+alignas(4) static char frontendDrawPackets[2][512 * 1024];
+
 void PSXFront::AllocateDrawMemory(void)
 {
     FUNCTION_MARKER(0x8004D7BC, "FRONT.BIN");
     Draw::InitViewOT();
-    gEnviro[0].server = static_cast<char *>(reservememadr("ps0", 80000, 16));
-    gEnviro[1].server = static_cast<char *>(reservememadr("ps1", 80000, 16));
-    Draw::SetViewMemBudget(Draw::gPlayer1View, 80000);
+    // Keep menu packets outside the game's managed heap
+    if (!gpu_register_packet_range(frontendDrawPackets, sizeof(frontendDrawPackets)))
+        abort();
+    gTotalMem = sizeof(frontendDrawPackets[0]);
+    gEnviro[0].server = frontendDrawPackets[0];
+    gEnviro[1].server = frontendDrawPackets[1];
+    Draw::SetViewMemBudget(Draw::gPlayer1View, gTotalMem);
 }
 
 void PSXFront::FreeDrawMemory(void)

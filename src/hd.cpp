@@ -1453,6 +1453,7 @@ static sint32 lightingView;
 static const HdLightingProjection *lightingCapture;
 static VID_SHADER *carDepthShader;
 static VID_MATERIAL *carDepthMaterial;
+static VID_MATERIAL *carSunDepthMaterial;
 uint32 hd_gpu_shadows_enabled = 1;
 uint32 hd_headlights_enabled = 1;
 static uint32 worldVramRows[512];
@@ -1756,6 +1757,8 @@ void hd_capture_cars(void)
         const Transformer::zScene *fullScene = type >= 0 && type < 50 && car->render.medOnly != 0 ? R3DCar::FullDetailScene[country][type] : 0;
         if (fullScene != 0)
             scene = fullScene;
+        if (scene != 0 && scene->hdScene != 0)
+            scene = scene->hdScene;
         if (model->source != car || model->scene != scene)
         {
             hd_release_car(model);
@@ -2199,8 +2202,11 @@ void hd_release_level(void)
     hd_world_invalid_count = 0;
 }
 
+static void hd_custom_sky_release(void);
+
 static void hd_free(void)
 {
+    hd_custom_sky_release();
     hd_car_normals_forget(0);
     for (sint32 orientation = 0; orientation < 2; ++orientation)
     {
@@ -2226,8 +2232,10 @@ static void hd_free(void)
     carCubeShader = 0;
     playerCube = 0;
     vid_mat_free(carDepthMaterial);
+    vid_mat_free(carSunDepthMaterial);
     vid_shader_free(carDepthShader);
     carDepthMaterial = 0;
+    carSunDepthMaterial = 0;
     carDepthShader = 0;
     hd_texture_regions_free();
     hd_frontend_release();
@@ -4139,7 +4147,7 @@ static const char carVertex[] = "layout(location=0) in vec4 aPos; layout(locatio
                                 "vUV=uv16?mod(aUV*(255.0/256.0)+offset,256.0)+vec2(0.5):vec2(uvec2(((aTex.w&32768u)!=0u?round(aUV*(255.0/256.0)):aUV)+offset)&uvec2(255u))+vec2(0.5);vColor=vec4(mode==8u&&(flags&128u)!=0u?vec3(128.0/255.0):uDraw[5].rgb,1.0);\n"
                                 "uint semi=mode==0u?(aTex.z&2u)!=0u?aTex.y&1u:0u:(mode&8u)!=0u?aTex.y&1u:0u;\n"
                                 "if(uDraw[6].w>0.5&&mode==0u)semi=0u;vReflective=(aTex.z&1u)!=0u&&(info.z&3u)==0u?1.0:0.0;vLocalNormal=localNormal;vEnvironmentNormal=aN.xyz;vCarFlags=uvec3(mode,flags,aTex.y);\n"
-                                "vDepth=c.z;vFog=vec2(0.0);vAtmospherePosition=c;vCarTex=uvec4(info.xy,semi,index<settings.z?1u:0u);if(info.w>0u&&info.w<=6u)vCarTex.w|=2u|(info.w<<2);vRegion=index<settings.z?ivec4(meta(198u+index)):ivec4(0);\n"
+                                "vDepth=c.z;vFog=vec2(0.0);vAtmospherePosition=c;vCarTex=uvec4(info.xy,semi,index<settings.z?1u:0u);uint hdPage=info.w&7u;if(hdPage>0u&&hdPage<=6u)vCarTex.w|=2u|(hdPage<<2)|(info.w&32u);vRegion=index<settings.z?ivec4(meta(198u+index)):ivec4(0);\n"
                                 "if(uDraw[6].x>2.5){uvec4 map=meta(197u);vUV=aUV+vec2(0.5);vColor=aColor/255.0;vCarTex=uvec4(map.xy,2u,1u); }\n"
                                 "float decal=uDraw[6].w>0.5?0.0:max(aExtra.w,(info.z&3u)!=0u?0.25:0.0);float biased=max(c.z-decal,0.0001);"
                                 "float clipZ=decal>0.0?(biased*uDraw[3].z+uDraw[3].w)*c.z/biased:c.z*uDraw[3].z+uDraw[3].w;"
@@ -4147,8 +4155,8 @@ static const char carVertex[] = "layout(location=0) in vec4 aPos; layout(locatio
 
 #define HD_CAR_FRAGMENT_GLSL(environment) \
     "flat in uvec4 vCarTex;flat in ivec4 vRegion;flat in uvec3 vCarFlags;flat in uint vCarUV16;in vec2 vHDUV;smooth in vec3 vEnvironmentNormal;uvec2 carWindow,carOrigin;\n" \
-    "#define vWindow carWindow\n#define vWindowOrigin carOrigin\n" HD_BOUNDED_WINDOW_GLSL VID_PSX_SAMPLING_GLSL HD_VRAM_WORD_GLSL HD_PSX_COLOR_GLSL HD_PSX_PREMULTIPLIED_GLSL "uniform vec4 uDraw[32];uniform highp usampler2D uAux0;uniform highp sampler2DArray uAux4;in vec3 vAtmospherePosition;\n" HD_FOG_BODY_GLSL HD_LIGHTING_FRAGMENT_GLSL HD_CAR_SUN_GLSL environment "uvec4 hdCarMeta(uint id){return texelFetch(uAux0,ivec2(int(id),int(uDraw[4].w)),0);}\n" \
-    "void main(){carWindow=uvec2(0u);carOrigin=uvec2(0u);uvec4 tex=vCarTex;bool premul=uParams[1].y>0.5;uint blend=(tex.y>>5)&3u;bool additive=premul&&blend!=0u;if(!additive)hdLightingPrepareNormal(hdCarNormal());vec2 uv=vUV;vec3 tint=vColor.rgb;ivec4 region=vRegion;\n" \
+    "#define vWindow carWindow\n#define vWindowOrigin carOrigin\n" HD_BOUNDED_WINDOW_GLSL VID_PSX_SAMPLING_GLSL HD_VRAM_WORD_GLSL HD_PSX_COLOR_GLSL HD_PSX_PREMULTIPLIED_GLSL "uniform vec4 uDraw[32];uniform highp usampler2D uAux0;uniform highp sampler2DArray uAux4;in vec3 vAtmospherePosition;\n" HD_FOG_BODY_GLSL HD_LIGHTING_FRAGMENT_GLSL HD_CAR_SUN_GLSL HD_WHEEL_UPGRADE_GLSL environment "uvec4 hdCarMeta(uint id){return texelFetch(uAux0,ivec2(int(id),int(uDraw[4].w)),0);}\n" \
+    "void main(){carWindow=uvec2(0u);carOrigin=uvec2(0u);uvec4 tex=vCarTex;bool premul=uParams[1].y>0.5;uint blend=(tex.y>>5)&3u;bool additive=premul&&blend!=0u;if(!additive)hdLightingPrepareNormal(hdCarNormal(),true);vec2 uv=vUV;vec3 tint=vColor.rgb;ivec4 region=vRegion;\n" \
     "if(uDraw[6].x>0.5){uint pass=uint(uDraw[6].x);region=ivec4(hdCarMeta(249u+pass-1u));if(pass<=2u){uvec4 map=hdCarMeta(pass==1u?194u:195u),colors=hdCarMeta(196u);" \
     "uint mode=vCarFlags.x,flags=vCarFlags.y,facet=vCarFlags.z;bool enabled=(mode&1u)!=0u&&(map.x!=0u||map.z!=0u||map.w!=0u);uint light=colors.x;" \
     "if(pass==1u){vec2 n=vec2(vEnvironmentNormal.x*uDraw[6].y+vEnvironmentNormal.z*uDraw[6].z,-vEnvironmentNormal.x*uDraw[6].z+vEnvironmentNormal.z*uDraw[6].y);" \
@@ -4159,7 +4167,7 @@ static const char carVertex[] = "layout(location=0) in vec4 aPos; layout(locatio
     "if(uParams[0].z>1.5){if(!semi||(!premul&&((tex.y>>5)&3u)!=uint(uParams[0].w)))discard;stp=2u;}\n" \
     "else if(uParams[0].z>0.5)stp=semi?1u:0u;else if(!semi)stp=0u;\n" \
     "uvec2 pixel=uvec2(ivec2(floor(uv)));pixel=(pixel&(~carWindow))|(carOrigin&carWindow);uint word=vidPsxDecode(tex.y,tex.x,ivec2(pixel));bool integrated=uParams[1].z>0.5&&semi&&blend==0u;if(integrated)stp=(word&32768u)!=0u?2u:1u;\n" \
-    "vec4 c=hdPsxColor(uv,tex.y,tex.x,region,stp,word);if((tex.w&2u)!=0u){bool exactHD=vCarUV16!=0u;vec2 p=exactHD?vHDUV*512.0:uv*2.0+vec2(0.5);if(!exactHD&&region.z>0&&region.w>0)p=clamp(p,vec2(region.xy)*2.0+vec2(0.5),vec2(region.xy+region.zw)*2.0-vec2(0.5));float layer=uDraw[4].w*6.0+float(((tex.w>>2)&7u)-1u);c=texture(uAux4,vec3(p/512.0,layer));}\n" \
+    "vec4 c=hdPsxColor(uv,tex.y,tex.x,region,stp,word);if((tex.w&2u)!=0u){bool exactHD=vCarUV16!=0u;vec2 p=exactHD?vHDUV*512.0:uv*2.0+vec2(0.5);if(!exactHD&&region.z>0&&region.w>0)p=clamp(p,vec2(region.xy)*2.0+vec2(0.5),vec2(region.xy+region.zw)*2.0-vec2(0.5));float layer=uDraw[4].w*6.0+float(((tex.w>>2)&7u)-1u);vec3 palette=c.rgb;c=texture(uAux4,vec3(p/512.0,layer));if((tex.w&32u)!=0u)c.rgb=hdWheelUpgrade(c.rgb,palette);}\n" \
     "vec3 lit=hdCarSun(hdCarEnvironment(hdLighting(clamp(c.rgb*tint*(255.0/128.0),0.0,1.0),c.rgb)));if(c.a==0.0)discard;outColor=integrated?hdPsxPremultiplied(hdFog(lit),0u,(word&32768u)!=0u):premul?hdPsxPremultiplied(additive?lit*(1.0-hdFogAmount()):hdFog(lit),blend,true):vec4(hdFog(lit),uParams[0].y); }\n"
 
 static const char carFragment[] = HD_CAR_FRAGMENT_GLSL("vec3 hdCarEnvironment(vec3 base){return base;}\n");
@@ -4651,6 +4659,7 @@ static void hd_car_upload(void)
         const Car::tObj *source = carModels[slot].source;
         uint16 color = source != 0 && source->render.colorIndex >= 0 && source->render.colorIndex < 16
             ? (uint16)(source->render.colorIndex + 1) : 0;
+        if (source != 0) color |= ((uint16)source->render.upgradeFlags & 3) << 8;
         colorChanged = colorChanged || carUploadedColor[slot] != color;
     }
     if (carUploadRevision == carCaptureRevision && !colorChanged)
@@ -4688,6 +4697,10 @@ static void hd_car_upload(void)
                 ? (uint16)car->source->render.colorIndex : 255;
             row[index * 4 + 3] = source < 6 && car->highResPixels[source] != 0 && (color >= 16 || color == carColor)
                 ? (uint16)(source + 1) : 0;
+            if (car->source != 0 && hd_z3_uses_stripe_palette(car->type, index, car->source->render.upgradeFlags))
+                row[index * 4 + 3] = 0;
+            if (row[index * 4 + 3] != 0 && car->source != 0 && hd_z3_wheel_upgrade(car->type, index, car->source->render.upgradeFlags))
+                row[index * 4 + 3] |= 32;
             HdTextureRegion region = {0};
             if (((hd_texture_filtering_enabled & HD_FILTER_CAR) != 0 || car->highResReady) && hd_texture_region(car->pixmaps + index, &region))
                 ++hd_car_filter_regions;
@@ -4734,6 +4747,8 @@ static void hd_car_upload(void)
         const Car::tObj *source = carModels[slot].source;
         carUploadedColor[slot] = source != 0 && source->render.colorIndex >= 0 && source->render.colorIndex < 16
             ? (uint16)(source->render.colorIndex + 1) : 0;
+        if (source != 0)
+            carUploadedColor[slot] |= ((uint16)source->render.upgradeFlags & 3) << 8;
     }
 }
 
@@ -6127,8 +6142,178 @@ static void hd_sky_quad(VID_VERTEX2D *vertices, uint32 *used, const HdSkyPoint *
     }
 }
 
+struct HdCustomSkySpan
+{
+    uint32 first, count, image, layer;
+};
+
+struct HdCustomSky
+{
+    VID_GEOMETRY *mesh;
+    VID_SHADER *shader;
+    VID_TEXTURE *images[16];
+    VID_MATERIAL *materials[17];
+    HdCustomSkySpan *spans;
+    uint32 spanCount;
+    sint32 track, preset;
+    bool attempted;
+};
+
+static HdCustomSky customSky;
+
+static void hd_custom_sky_release(void)
+{
+    for (uint32 i = 0; i < 17; ++i)
+        vid_mat_free(customSky.materials[i]);
+    for (uint32 i = 0; i < 16; ++i)
+        vid_tex_free(customSky.images[i]);
+    vid_mesh_free(customSky.mesh);
+    vid_shader_free(customSky.shader);
+    free(customSky.spans);
+    memset(&customSky, 0, sizeof(customSky));
+}
+
+static bool hd_custom_sky_read(FILE *file)
+{
+    // NFSSKY1 stores little-endian float vertices, draw spans and RGBA8 images
+    static_assert(sizeof(VID_VERTEX) == 40 && sizeof(HdCustomSkySpan) == 16, "SKY disk layout");
+    char magic[8];
+    uint32 header[3];
+    if (xport_fread(magic, 1, sizeof(magic), file) != sizeof(magic) ||
+        memcmp(magic, "NFSSKY1", sizeof(magic)) != 0 ||
+        xport_fread(header, sizeof(uint32), 3, file) != 3)
+        return false;
+    uint32 vertices = header[0], spans = header[1], images = header[2];
+    if (vertices == 0 || vertices > 300000 || vertices % 3 || spans == 0 || spans > vertices / 3 || images > 16)
+        return false;
+    customSky.mesh = vid_mesh_create(vertices);
+    VID_VERTEX *data = vid_mesh_data(customSky.mesh);
+    if (!data || xport_fread(data, sizeof(*data), vertices, file) != vertices)
+        return false;
+    for (uint32 i = 0; i < vertices; ++i)
+    {
+        const VID_VERTEX &v = data[i];
+        for (uint32 j = 0; j < 4; ++j)
+            if (!(v.pos[j] >= -1e6f && v.pos[j] <= 1e6f && v.color[j] >= -1e6f && v.color[j] <= 1e6f))
+                return false;
+        if (!(v.uv[0] >= -1e6f && v.uv[0] <= 1e6f && v.uv[1] >= -1e6f && v.uv[1] <= 1e6f))
+            return false;
+    }
+    customSky.spans = (HdCustomSkySpan *)malloc(spans * sizeof(HdCustomSkySpan));
+    if (!customSky.spans || xport_fread(customSky.spans, sizeof(HdCustomSkySpan), spans, file) != spans)
+        return false;
+    uint32 next = 0;
+    for (uint32 i = 0; i < spans; ++i)
+    {
+        const HdCustomSkySpan &span = customSky.spans[i];
+        if (span.first != next || !span.count || span.count % 3 || span.count > vertices - next ||
+            (span.image >= images && span.image != 0xffffffffu) || span.layer > 1)
+            return false;
+        next += span.count;
+    }
+    if (next != vertices)
+        return false;
+    uint32 remaining = 96 * 1024 * 1024;
+    for (uint32 i = 0; i < images; ++i)
+    {
+        uint32 size[2];
+        if (xport_fread(size, sizeof(uint32), 2, file) != 2 || !size[0] || !size[1] || size[0] > 4096 || size[1] > 4096)
+            return false;
+        uint32 bytes = size[0] * size[1] * 4;
+        if (bytes > remaining)
+            return false;
+        remaining -= bytes;
+        customSky.images[i] = vid_tex_create_fmt(size[0], size[1], VID_RGBA8);
+        uint8 *pixels = vid_tex_data(customSky.images[i]);
+        if (!pixels || xport_fread(pixels, 1, bytes, file) != bytes)
+            return false;
+        vid_tex_commit(customSky.images[i]);
+    }
+    char extra;
+    if (xport_fread(&extra, 1, 1, file) != 0)
+        return false;
+    static const char vertex[] =
+        "layout(location=0)in vec4 aPos;layout(location=1)in vec2 aUV;layout(location=2)in vec4 aColor;"
+        "uniform vec4 uDraw[4];out vec2 vUV;out vec4 vColor;out float vDepth;out vec2 vFog;"
+        "void main(){vec3 p=vec3(dot(uDraw[0].xyz,aPos.xyz),dot(uDraw[1].xyz,aPos.xyz),dot(uDraw[2].xyz,aPos.xyz));"
+        "gl_Position=vec4(p.xy*uDraw[3].xy,p.z*0.9999,p.z);vUV=aUV;vColor=aColor;vDepth=0.0;vFog=vec2(0.0);}";
+    static const char fragment[] =
+        "void main(){vec4 c=vColor;if(uTextured!=0)c*=texture(uTex,vUV);if(c.a<=0.0)discard;outColor=c;}";
+    customSky.shader = vid_shader_create(vertex, fragment);
+    if (!customSky.shader)
+        return false;
+    for (uint32 i = 0; i < spans; ++i)
+    {
+        uint32 image = customSky.spans[i].image;
+        uint32 slot = image == 0xffffffffu ? 16 : image;
+        if (customSky.materials[slot])
+            continue;
+        VID_MATERIAL *material = customSky.materials[slot] = vid_mat_create();
+        if (!material)
+            return false;
+        VID_MATERIAL_DATA *settings = vid_mat_data(material);
+        settings->shader = customSky.shader;
+        settings->texture = slot < 16 ? customSky.images[slot] : 0;
+        settings->blend = VID_BLEND_ALPHA;
+        settings->depth_test = settings->depth_write = settings->cull = 0;
+        settings->filter = VID_FILTER_LINEAR;
+        settings->repeat = 1;
+        vid_mat_commit(material);
+    }
+    vid_mesh_commit(customSky.mesh);
+    vid_mesh_static(customSky.mesh);
+    customSky.spanCount = spans;
+    return true;
+}
+
+static void hd_custom_sky_prepare(void)
+{
+    sint32 track = GameSetup::gData.track;
+    sint32 preset = TrackSpec::gCurrentSpec;
+    if (customSky.attempted && customSky.track == track && customSky.preset == preset)
+        return;
+    hd_custom_sky_release();
+    if (preset >= 0 && preset < 4)
+    {
+        char path[32];
+        sprintf(path, "DATA/ZTR%02d_%d.SKY", track & 15, preset);
+        FILE *file = xport_fopen(path, "rb");
+        if (file)
+        {
+            bool loaded = hd_custom_sky_read(file);
+            fclose(file);
+            if (!loaded)
+                hd_custom_sky_release();
+        }
+    }
+    customSky.track = track;
+    customSky.preset = preset;
+    customSky.attempted = true;
+}
+
+static void hd_custom_sky_draw(uint32 layer, const MATRIXF *camera, const HdViewPose *view, VID_RECT viewport, float logicalHeight)
+{
+    float uniforms[4][4] = {};
+    for (uint32 row = 0; row < 3; ++row)
+        for (uint32 axis = 0; axis < 3; ++axis)
+            uniforms[row][axis] = camera->m[axis][row];
+    const float projection = view->projection < 700 ? view->projection : 700;
+    uniforms[3][0] = cubeRendering ? 1.0f : 2 * projection * viewport.h / (logicalHeight * viewport.w) * (view->mirror ? -1 : 1);
+    uniforms[3][1] = cubeRendering ? -1.0f : 2 * projection / logicalHeight * (56320.0f / 65536);
+    vid_uniforms(&uniforms[0][0], 4);
+    for (uint32 i = 0; i < customSky.spanCount; ++i)
+    {
+        const HdCustomSkySpan &span = customSky.spans[i];
+        if (span.layer != layer)
+            continue;
+        vid_pass(customSky.materials[span.image == 0xffffffffu ? 16 : span.image]);
+        hd_submit(customSky.mesh, 0, span.first, span.count);
+    }
+}
+
 static bool hd_sky_resources(void)
 {
+    hd_custom_sky_prepare();
     if (skyShader == 0)
         skyShader = vid_shader_create(skyVertex, skyFragment);
     if (skyShader == 0)
@@ -6200,7 +6385,7 @@ static void hd_sky_param_submit(uint32 first, uint32 count, float phase, const M
 
 static void hd_sky_view(sint32 player, float phase, const MATRIXF *camera, const HdViewPose *view, VID_RECT viewport, float logicalHeight)
 {
-    if (skyCurrent.mesh == 0 || skyCurrent.ring == 0 || skyGpu.mesh == 0)
+    if ((!customSky.mesh && (skyCurrent.mesh == 0 || skyCurrent.ring == 0)) || skyGpu.mesh == 0)
         return;
     if (skyReset)
         phase = 1;
@@ -6212,7 +6397,7 @@ static void hd_sky_view(sint32 player, float phase, const MATRIXF *camera, const
     if (!cubeRendering)
         hd_celestial_build(player, phase, camera, view, aspect, logicalHeight, viewport);
     uint32 used = 0;
-    if (skyCurrent.skyEnabled)
+    if (skyCurrent.skyEnabled && !customSky.mesh)
         for (sint32 face = 63; face >= 0; --face)
         {
             sint32 first = (face * 17) / 16;
@@ -6250,7 +6435,7 @@ static void hd_sky_view(sint32 player, float phase, const MATRIXF *camera, const
             ++hd_star_quads;
         }
     uint32 starEnd = used;
-    if (skyCurrent.ringEnabled)
+    if (skyCurrent.ringEnabled && !customSky.mesh)
         for (sint32 face = 15; face >= 0; --face)
         {
             uint8 image = skyCurrent.ringIndices[face];
@@ -6271,13 +6456,19 @@ static void hd_sky_view(sint32 player, float phase, const MATRIXF *camera, const
             hd_sky_parameter(used++, points, colors, colors, skyCurrent.ringPixmaps + face, 5);
             ++hd_ring_quads;
         }
-    hd_sky_param_submit(0, skyEnd, phase, camera, view, viewport, logicalHeight);
+    if (customSky.mesh)
+        hd_custom_sky_draw(0, camera, view, viewport, logicalHeight);
+    else
+        hd_sky_param_submit(0, skyEnd, phase, camera, view, viewport, logicalHeight);
     if (!cubeRendering)
         hd_celestial_submit(player, true);
     hd_sky_param_submit(skyEnd, starEnd - skyEnd, phase, camera, view, viewport, logicalHeight);
     if (!cubeRendering)
         hd_celestial_submit(player, false);
-    hd_sky_param_submit(starEnd, used - starEnd, phase, camera, view, viewport, logicalHeight);
+    if (customSky.mesh)
+        hd_custom_sky_draw(1, camera, view, viewport, logicalHeight);
+    else
+        hd_sky_param_submit(starEnd, used - starEnd, phase, camera, view, viewport, logicalHeight);
 }
 
 static const char effectVertex[] = "layout(location=0) in vec4 aPos;layout(location=1) in vec2 aUV;layout(location=2) in vec4 aColor;layout(location=5) in uvec4 aTex;layout(location=6) in uvec2 aRect;\n"
@@ -8873,6 +9064,17 @@ static bool hd_lighting_depth_resources(void)
         material->depth_bias_units = 1;
         vid_mat_commit(carDepthMaterial);
     }
+    if (carSunDepthMaterial == 0)
+    {
+        carSunDepthMaterial = vid_mat_create();
+        if (carSunDepthMaterial == 0)
+            return false;
+        VID_MATERIAL_DATA *material = vid_mat_data(carSunDepthMaterial);
+        *material = *vid_mat_read(carDepthMaterial);
+        material->depth_bias_slope = 3;
+        material->depth_bias_units = 8;
+        vid_mat_commit(carSunDepthMaterial);
+    }
     return true;
 }
 
@@ -9032,9 +9234,10 @@ static bool hd_lighting_scene(void *context, const HdLightingProjection *project
             MATRIXF model;
             IdentityMatrixf(&model);
             memcpy(model.t, &worldBatchOrigin, sizeof(model.t));
-            vid_pass(carDepthMaterial);
+            VID_MATERIAL *depthMaterial = projection->layer < HD_LIGHTING_HEAD_LAYER ? carSunDepthMaterial : carDepthMaterial;
+            vid_pass(depthMaterial);
             VID_RECT viewport = {0, 0, HD_LIGHTING_MAP_SIZE, HD_LIGHTING_MAP_SIZE};
-            hd_world_submit(&mesh, &model, &scene->camera, &scene->view, viewport, 240, -1, -1, slot, 0, 1, 0, 0, 0, 1, 0, carDepthMaterial);
+            hd_world_submit(&mesh, &model, &scene->camera, &scene->view, viewport, 240, -1, -1, slot, 0, 1, 0, 0, 0, 1, 0, depthMaterial);
             ++hd_lighting_caster_draws;
         }
     }

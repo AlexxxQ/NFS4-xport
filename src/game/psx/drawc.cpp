@@ -1370,6 +1370,13 @@ void DrawC::PrimClip(matrixtdef *m, coorddef *t, Transformer::zObj *obj, Transfo
     }
 }
 
+static bool frontend_packet_fits(const Draw::CarCache *sd, size_t bytes)
+{
+    const auto &buffer = sd->head.cprim;
+    return buffer.PrimPtr < buffer.MPrimPtr &&
+           bytes <= (size_t)(buffer.MPrimPtr - buffer.PrimPtr);
+}
+
 static uint32 *reserve_frontend_polygon(Draw::CarCache *sd, uint32 *ot, size_t bytes)
 {
     uint32 *marker = (uint32 *)sd->head.cprim.PrimPtr;
@@ -1482,8 +1489,9 @@ void DrawC::PrimMenu(matrixtdef *m, coorddef *t, Transformer::zObj *obj, Transfo
         sint32 id0 = facet->vertexId0;
         sint32 id1 = facet->vertexId1;
         sint32 id2 = facet->vertexId2;
-        if (sd->head.cprim.PrimPtr >= sd->head.cprim.MPrimPtr)
-            continue;
+        const size_t bytes = sizeof(POLY_FT3) + ((envmap & 1) ? sizeof(POLY_FT3) + 2 * sizeof(DR_MODE) : 0);
+        if (!frontend_packet_fits(sd, bytes))
+            break;
         gte_ldv3(&sd->tV[id0].vt, &sd->tV[id1].vt, &sd->tV[id2].vt);
         xport_gte_execute(0x280030);
         gte_nclip();
@@ -1750,7 +1758,7 @@ void DrawC::ShadowPrim(Draw::tVertex *shadowVT, Draw::CarCache *sd)
 void DrawC::DivideShadowPrim(COORD16 *vt0, COORD16 *vt1, COORD16 *vt2, COORD16 *vt3, uint16 *u0, uint16 *u1, uint16 *u2, uint16 *u3, Draw::tPixMap *pmx, Draw::CarCache *sd)
 {
     FUNCTION_MARKER(0x800C40DC, "NFS4.EXE");
-    if (sd->head.cprim.PrimPtr >= sd->head.cprim.MPrimPtr)
+    if (!frontend_packet_fits(sd, sizeof(POLY_FT4)))
         return;
     gte_ldv0(vt0);
     xport_gte_execute(0x180001);
@@ -1893,6 +1901,8 @@ void DrawC::SpotPrims(matrixtdef *m, coorddef *t, Draw::CarCache *sd)
     TrsProj::ResetTransPrecision();
     gte_SetRotMatrix(&sd->matB);
     gte_SetTransMatrix(&sd->matB);
+    if (!frontend_packet_fits(sd, 2 * sizeof(DR_MODE)))
+        return;
     DR_MODE *mode = (DR_MODE *)sd->head.cprim.PrimPtr;
     uint32 *last = sd->head.cprim.LastPrim;
     sd->otz = 0;
@@ -1905,7 +1915,7 @@ void DrawC::SpotPrims(matrixtdef *m, coorddef *t, Draw::CarCache *sd)
         sint32 iPlus = i + 1;
         if (iPlus == 32)
             iPlus = 0;
-        if (sd->head.cprim.PrimPtr < sd->head.cprim.MPrimPtr)
+        if (frontend_packet_fits(sd, sizeof(POLY_G3) + sizeof(DR_MODE)))
         {
             sd->vt1 = Fe3D::spotVertex[i];
             sd->vt2 = Fe3D::spotVertex[iPlus];
@@ -1992,7 +2002,7 @@ void DrawC::ShowroomPrims(matrixtdef *m, coorddef *t, Draw::CarCache *sd)
         sint32 iPlus = i * 2 + 2;
         if (iPlus == 64)
             iPlus = 0;
-        if (sd->head.cprim.PrimPtr >= sd->head.cprim.MPrimPtr)
+        if (!frontend_packet_fits(sd, sizeof(POLY_FT4)))
             return;
         sd->vt0 = Fe3D::lightsVertex[i * 2];
         sd->vt1 = Fe3D::lightsVertex[iPlus];

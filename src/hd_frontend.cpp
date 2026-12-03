@@ -322,7 +322,7 @@ static bool hd_frontend_geometry(HdFrontendGeometry *part, const Transformer::zO
     return true;
 }
 
-void hd_frontend_capture(Car::tObj *car, const Draw::CarCache *state)
+void hd_frontend_capture(Car::tObj *car, const Draw::CarCache *state, const Transformer::zScene *scene, const coorddef *positions)
 {
     if (menuPlayer < 0 || car == 0 || state == 0)
         return;
@@ -342,10 +342,9 @@ void hd_frontend_capture(Car::tObj *car, const Draw::CarCache *state)
     pass->y = (float)menuY;
     sint32 type = car->render.currentCarType;
     sint32 country = (uint8)car->render.currentCountry >> 7;
-    if (type < 0 || type >= 50 || R3DCar::LoadedScenePointer[country][type] == 0)
+    if (type < 0 || type >= 50 || scene == 0)
         return;
     HdFrontendModel *model = menuModels + menuPlayer;
-    const Transformer::zScene *scene = R3DCar::LoadedScenePointer[country][type];
     if (model->car != car || model->type != type || model->country != (uint8)car->render.currentCountry || model->scene != scene)
     {
         menuResetPlayers |= 1 << menuPlayer;
@@ -376,8 +375,9 @@ void hd_frontend_capture(Car::tObj *car, const Draw::CarCache *state)
         if (pixels != 0 && source < 6)
         {
             pass->highResPixels[source] = pixels;
-            if (color >= 16 || color == car->render.colorIndex)
-                pass->metadata[i][3] = (uint16)(source + 1);
+            if ((color >= 16 || color == car->render.colorIndex) &&
+                !hd_z3_uses_stripe_palette(type, i, car->render.upgradeFlags))
+                pass->metadata[i][3] = (uint16)((source + 1) | (hd_z3_wheel_upgrade(type, i, car->render.upgradeFlags) ? 32 : 0));
         }
     }
     for (sint32 i = 0; i < 90; ++i)
@@ -418,7 +418,7 @@ void hd_frontend_capture(Car::tObj *car, const Draw::CarCache *state)
             float sign = row == 1 ? -1.0f : 1.0f;
             for (sint32 column = 0; column < 3; ++column)
                 pass->matrices[i][row][column] = sign * R3DCar::orientMat[i].m[row + column * 3] / 65536.0f;
-            const coorddef *position = R3DCar::position + i;
+            const coorddef *position = positions + i;
             pass->matrices[i][row][3] = sign * (row == 0 ? position->x : row == 1 ? position->y : position->z) / 256.0f;
         }
         if (pass->visible[i] != 0 && pass->visible[i] < 17)
@@ -725,17 +725,17 @@ static const char menuVertex[] = "layout(location=0)in vec4 aPos;layout(location
                                  "uint which=flags&3u;ivec2 offset=ivec2(0);if(which!=0u){uvec4 o=meta(51u+index*3u+which-1u);int d=int(o.x);if(d>=32768)d-=65536;index=uint(int(index)+d);offset=ivec2(o.yz);}\n"
                                  "uvec4 settings=meta(192u);uvec4 info=index<settings.z?meta(index):uvec4(0u);if(which==0u&&mode==0u){if((uint(uDraw[4].w)&2u)!=0u){if((aTex.y&1u)==0u)offset=ivec2(settings.xy);}else if((info.z&127u)!=0u){uvec4 license=meta(194u);offset=(info.z&2u)!=0u?ivec2(license.zw):ivec2(license.xy);}}\n"
                                  "bool uv16=(aTex.w&32768u)!=0u&&mode==0u&&which==0u;vMenuUV16=uv16?1u:0u;vHDUV=uv16?(aUV+vec2(offset))/256.0:vec2(0.0);"
-                                 "vUV=uv16?mod(aUV*(255.0/256.0)+vec2(offset),256.0)+vec2(0.5):vec2(uvec2(ivec2((aTex.w&32768u)!=0u?round(aUV*(255.0/256.0)):aUV)+offset)&uvec2(255u))+vec2(0.5);vColor=vec4(mode==8u&&(flags&128u)!=0u?vec3(128.0/255.0):uDraw[4].rgb,1.0);vMenuTex=uvec4(info.xy,mode==0u?((uint(uDraw[4].w)&2u)!=0u?aTex.y&1u:0u):(mode&8u)!=0u?aTex.y&1u:0u,index<settings.z?1u:0u);if(info.w>0u&&info.w<=6u)vMenuTex.w|=2u|(info.w<<2);vRegion=index<settings.z?ivec4(meta(198u+index)):ivec4(0);\n"
+                                 "vUV=uv16?mod(aUV*(255.0/256.0)+vec2(offset),256.0)+vec2(0.5):vec2(uvec2(ivec2((aTex.w&32768u)!=0u?round(aUV*(255.0/256.0)):aUV)+offset)&uvec2(255u))+vec2(0.5);vColor=vec4(mode==8u&&(flags&128u)!=0u?vec3(128.0/255.0):uDraw[4].rgb,1.0);vMenuTex=uvec4(info.xy,mode==0u?((uint(uDraw[4].w)&2u)!=0u?aTex.y&1u:0u):(mode&8u)!=0u?aTex.y&1u:0u,index<settings.z?1u:0u);uint hdPage=info.w&7u;if(hdPage>0u&&hdPage<=6u)vMenuTex.w|=2u|(hdPage<<2)|(info.w&32u);vRegion=index<settings.z?ivec4(meta(198u+index)):ivec4(0);\n"
                                  "vMenuNormal=aN.xyz;vMenuFacet=aTex.y;\n"
                                  "vDepth=c.z;vFog=vec2(0.0);gl_Position=vec4(c.x*uDraw[3].x+c.z*uDraw[3].y,c.z*uDraw[3].z-c.y*uDraw[9].w,1.0000305*c.z-2.0000305,c.z);gl_Position.xy=gl_Position.xy*uDraw[10].xy+gl_Position.w*uDraw[10].zw;}\n";
 
-static const char menuFragment[] = "flat in uvec4 vMenuTex;flat in ivec4 vRegion;flat in uint vMenuUV16;in vec2 vHDUV;smooth in vec3 vMenuNormal;flat in uint vMenuFacet;uniform vec4 uDraw[11];uniform highp usampler2D uAux0;uniform highp sampler2DArray uAux4;\n" VID_PSX_SAMPLING_GLSL HD_VRAM_WORD_GLSL HD_PSX_COLOR_GLSL "uvec4 menuMeta(uint id){return texelFetch(uAux0,ivec2(int(id),int(uDraw[3].w)),0);}\n"
+static const char menuFragment[] = "flat in uvec4 vMenuTex;flat in ivec4 vRegion;flat in uint vMenuUV16;in vec2 vHDUV;smooth in vec3 vMenuNormal;flat in uint vMenuFacet;uniform vec4 uDraw[11];uniform highp usampler2D uAux0;uniform highp sampler2DArray uAux4;\n" VID_PSX_SAMPLING_GLSL HD_VRAM_WORD_GLSL HD_PSX_COLOR_GLSL HD_WHEEL_UPGRADE_GLSL "uvec4 menuMeta(uint id){return texelFetch(uAux0,ivec2(int(id),int(uDraw[3].w)),0);}\n"
                                    "void main(){vec2 uv=vUV;vec3 tint=vColor.rgb;uvec4 tex=vMenuTex;ivec4 region=vRegion;if(uDraw[5].x>0.5){vec3 n=vec3(dot(uDraw[6].xyz,vMenuNormal),dot(uDraw[7].xyz,vMenuNormal),dot(uDraw[8].xyz,vMenuNormal));uvec4 e=menuMeta(193u);"
                                    "uv=vec2(n.x,abs(n.z))+vec2(e.z+64u,e.w)+vec2(0.5);region=ivec4(menuMeta(195u));"
                                    "if(region.z>0&&region.w>0)uv=clamp(uv,vec2(region.xy)+vec2(0.5),vec2(region.xy+region.zw)-vec2(0.5));else uv=mod(uv-vec2(0.5),vec2(256.0))+vec2(0.5);"
                                    "tint=(vMenuFacet&4u)!=0u?uDraw[9].rgb:uDraw[5].yzw;tex=uvec4(e.xy,1u,1u);}if((tex.w&1u)==0u)discard;uint word=vidPsxDecode(tex.y,tex.x,ivec2(floor(uv)));if(word==0u&&(tex.w&2u)==0u)discard;uint pass=uint(uParams[0].x);bool semi=tex.z!=0u;bool stp=(word&32768u)!=0u;\n"
                                    "if(pass==0u){if(semi)discard;}else if(pass==1u){if(!semi||stp)discard;}else{if(!semi||!stp||((tex.y>>5)&3u)!=pass-2u)discard;}\n"
-                                   "vec4 color=hdPsxColor(uv,tex.y,tex.x,region,pass==0u?0u:pass==1u?1u:2u,word);if((tex.w&2u)!=0u){bool exactHD=vMenuUV16!=0u&&uDraw[5].x<=0.5;vec2 p=exactHD?vHDUV*512.0:uv*2.0+vec2(0.5);if(!exactHD&&region.z>0&&region.w>0)p=clamp(p,vec2(region.xy)*2.0+vec2(0.5),vec2(region.xy+region.zw)*2.0-vec2(0.5));float layer=uDraw[3].w*6.0+float(((tex.w>>2)&7u)-1u);color=texture(uAux4,vec3(p/512.0,layer));}if(color.a==0.0)discard;outColor=vec4(clamp(color.rgb*tint*(255.0/128.0),0.0,1.0),uParams[0].y);}\n";
+                                   "vec4 color=hdPsxColor(uv,tex.y,tex.x,region,pass==0u?0u:pass==1u?1u:2u,word);if((tex.w&2u)!=0u){bool exactHD=vMenuUV16!=0u&&uDraw[5].x<=0.5;vec2 p=exactHD?vHDUV*512.0:uv*2.0+vec2(0.5);if(!exactHD&&region.z>0&&region.w>0)p=clamp(p,vec2(region.xy)*2.0+vec2(0.5),vec2(region.xy+region.zw)*2.0-vec2(0.5));float layer=uDraw[3].w*6.0+float(((tex.w>>2)&7u)-1u);vec3 palette=color.rgb;color=texture(uAux4,vec3(p/512.0,layer));if((tex.w&32u)!=0u)color.rgb=hdWheelUpgrade(color.rgb,palette);}if(color.a==0.0)discard;outColor=vec4(clamp(color.rgb*tint*(255.0/128.0),0.0,1.0),uParams[0].y);}\n";
 
 static bool hd_frontend_resources(void)
 {

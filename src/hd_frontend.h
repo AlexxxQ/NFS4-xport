@@ -13,7 +13,7 @@ void hd_frontend_end_frame(void);
 void hd_frontend_reset_history(void);
 void hd_frontend_sample(float phase);
 void hd_frontend_begin(sint32 player, sint32 x, sint32 y);
-void hd_frontend_capture(Car::tObj *car, const Draw::CarCache *state);
+void hd_frontend_capture(Car::tObj *car, const Draw::CarCache *state, const Transformer::zScene *scene, const coorddef *positions);
 void hd_frontend_capture_halo(sint32 part, const Transformer::zObj *object, sint32 type, sint32 overlay, sint32 sortOffset);
 void hd_frontend_capture_halo_tables(void);
 void hd_frontend_mark_car(void);

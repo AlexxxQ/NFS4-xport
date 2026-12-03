@@ -309,7 +309,7 @@ void SetPads(void)
     for (sint32 j = 0; j < 2; ++j)
     {
         sint32 pad = j << 4;
-#if defined(XPORT_WEB_PAD_ANALOG_DEFAULT)
+#if defined(XPORT_PAD_ANALOG_DEFAULT)
         const sint32 LookingFor = 7;
 #else
         sint32 LookingFor = frontEnd.AnalogOn[j] != 0 ? 7 : 4;

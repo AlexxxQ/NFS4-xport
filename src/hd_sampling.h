@@ -30,6 +30,28 @@ void hd_texture_alias(const Draw::tPixMap *source, const Draw::tPixMap *destinat
 bool hd_texture_region(const Draw::tPixMap *pixmap, HdTextureRegion *region, bool respectPolicy = true);
 void hd_texture_regions_free(void);
 
+inline bool hd_z3_wheel_upgrade(sint32 carType, sint32 texture, uint32 upgrades)
+{
+    return carType == 1 && (upgrades & 2) != 0 && (texture == 19 || texture == 22 || texture == 23);
+}
+
+inline bool hd_z3_uses_stripe_palette(sint32 carType, sint32 texture, uint32 upgrades)
+{
+    // Level 2 selects the second set of CLUT rows for these body panels
+    return carType == 1 && (upgrades & 1) != 0 &&
+           (texture == 0 || texture == 3 || texture == 4 ||
+            texture == 5 || texture == 8 || texture == 9 || texture == 10);
+}
+
+// Keep the HD detail even when edited UVs no longer match the PS1 gold pixels
+#define HD_WHEEL_UPGRADE_GLSL \
+    "vec3 hdWheelUpgrade(vec3 hd,vec3 palette){vec3 luma=vec3(0.2126,0.7152,0.0722);" \
+    "float gold=min(palette.r,palette.g)-palette.b;float originalMask=smoothstep(0.025,0.12,gold);" \
+    "float brightness=dot(hd,luma);float metalMask=smoothstep(0.09,0.28,brightness);" \
+    "vec3 goldTint=mix(vec3(1.0,0.70,0.16),palette,originalMask);" \
+    "vec3 recolored=clamp(brightness*goldTint/max(dot(goldTint,luma),0.001),0.0,1.0);" \
+    "return mix(hd,recolored,max(originalMask,metalMask));}\n"
+
 #define HD_VRAM_WORD_GLSL "uint vidPsxWord(ivec2 address){uvec4 v=uvec4(round(texelFetch(uTex,address,0)*vec4(31.0,31.0,31.0,1.0)));return (v.r<<11)|(v.g<<6)|(v.b<<1)|v.a;}\n"
 
 #define HD_BOUNDED_WINDOW_GLSL \

@@ -130,10 +130,6 @@ void ClearPrimitivesBuffer(void)
     FUNCTION_MARKER(0x800BDF9C, "NFS4.EXE");
 
     DrawSync(0);
-    if (gEnviro[0].server != 0)
-        purgememadr(gEnviro[0].server);
-    if (gEnviro[1].server != 0)
-        purgememadr(gEnviro[1].server);
     gEnviro[1].server = 0;
     gEnviro[0].server = 0;
     Draw::DeInitViews();
@@ -210,10 +206,11 @@ void Draw::StartRenderingView(sint32 viewid)
     head->clipH = view->drawenv[0].clip.h;
     gMidGroundOtz = midGround >> 3;
     head->cprim.LastPrim = view->ot[gFlip];
-    if (viewid == gPlayer1View || viewid == gPlayer2View)
+    head->cprim.MPrimPtr = gMaxPrim;
+    if ((viewid == gPlayer1View || viewid == gPlayer2View) &&
+        head->cprim.PrimPtr < gMaxPrim &&
+        view->membudget < gMaxPrim - head->cprim.PrimPtr)
         head->cprim.MPrimPtr = head->cprim.PrimPtr + view->membudget;
-    else
-        head->cprim.MPrimPtr = gMaxPrim;
     head->mirror = 0;
 }
 

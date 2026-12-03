@@ -78,12 +78,13 @@ bool hd_lighting_spot(HdLightingProjection *projection, const HdLightingLamp *la
     "if(clip.w<=0.0||p.z<0.0||p.z>1.0||any(lessThan(p.xy,vec2(0.002)))||any(greaterThan(p.xy,vec2(0.998))))return 1.0;" \
     "p.z-=min(0.00002,2.0/max(clip.w*clip.w,1.0));return vidShadowTent3Array(uAux5,p,layer,vec2(1.0/1024.0),clamp(gradient,vec2(-0.1),vec2(0.1)));}" \
     "float hdLightVisibility(vec4 clip,float layer){vec3 p=hdLightCoord(clip);return hdLightSample(clip,layer,p,vidShadowGradient(dFdx(p),dFdy(p)));}" \
-    "float hdSunVisibility=1.0,hdSunDirect=1.0;vec3 hdLampEnergy=vec3(0.0);void hdLightingPrepareNormal(vec3 normal){" \
+    "float hdSunVisibility=1.0,hdSunDirect=1.0;vec3 hdLampEnergy=vec3(0.0);void hdLightingPrepareNormal(vec3 normal,bool carReceiver){" \
     "float n2=dot(normal,normal);normal*=inversesqrt(max(n2,0.00000001));" \
     "if(uDraw[21].x<0.5)return;" \
     "vec4 settings=hdLightRecord(12);if(settings.x>0.0&&uDraw[21].z<0.5){vec4 nearClip=hdLightProject(0),farClip=hdLightProject(4);" \
     "vec3 nearP=hdLightCoord(nearClip),farP=hdLightCoord(farClip);" \
     "vec2 nearG=vidShadowGradient(dFdx(nearP),dFdy(nearP)),farG=vidShadowGradient(dFdx(farP),dFdy(farP));" \
+    "if(carReceiver){nearP.z-=0.00004+min(dot(abs(nearG),vec2(1.0/1024.0)),0.00020);farP.z-=0.00004+min(dot(abs(farG),vec2(1.0/1024.0)),0.00020);}" \
     "float blend=hdLightCascadeBlend(nearClip),nearVisibility=1.0,farVisibility=1.0;" \
     "if(blend<1.0)nearVisibility=hdLightSample(nearClip,settings.y,nearP,nearG);" \
     "if(blend>0.0)farVisibility=hdLightSample(farClip,settings.z,farP,farG);" \
@@ -98,6 +99,6 @@ bool hd_lighting_spot(HdLightingProjection *projection, const HdLightingLamp *la
     "float diffuse=abs(dot(normal,-ray));float attenuation=1.0/(1.0+distance2/max(origin.w*origin.w*0.025,1.0));" \
     "float visible=1.0;if(cone*fade*diffuse>0.0&&uDraw[21].z<0.5)visible=hdLightSample(clip,color.w,lampP,lampG);" \
     "energy+=color.rgb*cone*fade*diffuse*attenuation*visible*axis.w;}hdLampEnergy=energy;}" \
-    "void hdLightingPrepare(){hdLightingPrepareNormal(cross(dFdx(vWorldPosition),dFdy(vWorldPosition)));}vec3 hdLighting(vec3 base,vec3 albedo){base*=hdSunVisibility;return base+albedo*(1.0-exp(-hdLampEnergy))*max(vec3(0.0),vec3(1.0)-base);}\n"
+    "void hdLightingPrepare(){hdLightingPrepareNormal(cross(dFdx(vWorldPosition),dFdy(vWorldPosition)),false);}vec3 hdLighting(vec3 base,vec3 albedo){base*=hdSunVisibility;return base+albedo*(1.0-exp(-hdLampEnergy))*max(vec3(0.0),vec3(1.0)-base);}\n"
 
 #endif

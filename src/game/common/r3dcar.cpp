@@ -183,6 +183,19 @@ void R3DCar::Restart(void)
     }
 }
 
+static void release_car_scene(Transformer::zScene *scene)
+{
+    if (scene == 0)
+        return;
+    if (scene->hdScene != 0)
+    {
+        hd_car_normals_forget(scene->hdScene);
+        free(scene->hdScene);
+    }
+    hd_car_normals_forget(scene);
+    free(scene);
+}
+
 void R3DCar::CleanUp(void)
 {
     FUNCTION_MARKER(0x800ADF40, "NFS4.EXE");
@@ -190,25 +203,20 @@ void R3DCar::CleanUp(void)
         for (sint32 type = 0; type < 50; ++type)
         {
             if (FullDetailScene[country][type] != 0)
-            {
-                hd_car_normals_forget(FullDetailScene[country][type]);
-                free(FullDetailScene[country][type]);
-            }
+                release_car_scene(FullDetailScene[country][type]);
             FullDetailScene[country][type] = 0;
         }
     for (sint32 i = 0; i < 50; ++i)
     {
         if (LoadedScenePointer[0][i] != 0)
         {
-            hd_car_normals_forget(LoadedScenePointer[0][i]);
-            free(LoadedScenePointer[0][i]);
+            release_car_scene(LoadedScenePointer[0][i]);
             LoadedScenePointer[0][i] = 0;
             LoadedSceneCounter[0][i] = 0;
         }
         if (LoadedScenePointer[1][i] != 0)
         {
-            hd_car_normals_forget(LoadedScenePointer[1][i]);
-            free(LoadedScenePointer[1][i]);
+            release_car_scene(LoadedScenePointer[1][i]);
             LoadedScenePointer[1][i] = 0;
             LoadedSceneCounter[1][i] = 0;
         }
@@ -242,37 +250,31 @@ void R3DCar::CleanUp(void)
     }
 }
 
-Transformer::zScene *R3DCar::ReadInCarData(char *filename, Car::tObj *carObj)
+static Transformer::zScene *read_car_scene(char *filestart, sint32 filesize, sint32 carType)
 {
-    FUNCTION_MARKER(0x800AE0A8, "NFS4.EXE");
-    char infilename[15];
-    strcpy(infilename, filename);
-    strcat(infilename, ".geo");
     sint32 offset = 0x24C;
-    char *filestart = locatebig(BigFile, infilename);
-    sint32 filesize = 0;
-    locatebigentry(BigFile, infilename, 0, 0, &filesize);
     if (filestart == 0 || filesize < offset)
-        abort();
+        return 0;
     sint32 nativeBytes = (sint32)(sizeof(Transformer::zScene) + 57 * sizeof(Transformer::zObj));
     Transformer::zScene *scene = static_cast<Transformer::zScene *>(malloc((size_t)filesize + nativeBytes));
     if (scene == 0)
+        return 0;
+    scene->hdScene = 0;
+    auto invalid_scene = [scene]() -> Transformer::zScene *
     {
-        abort();
-    }
+        release_car_scene(scene);
+        return 0;
+    };
     Transformer::zObj *objects = reinterpret_cast<Transformer::zObj *>(scene + 1);
     char *rawData = reinterpret_cast<char *>(scene) + nativeBytes;
     blockmove(filestart, rawData, filesize);
     memcpy(scene->overlay, rawData + 57 * sizeof(uint32), sizeof(scene->overlay));
-    sint32 carType = carObj->render.currentCarType;
-    sint32 eScaleX = EnvMapInfo[carType].eScaleX;
-    sint32 eScaleY = EnvMapInfo[carType].eScaleY;
-    carObj->render.rideHeight = ((uint32)EnvMapInfo[carType].rideHeight << 7);
-    carObj->render.upgradeHeight = ((uint32)EnvMapInfo[carType].upgradeHeight << 7);
+    sint32 eScaleX = carType < 28 ? R3DCar::EnvMapInfo[carType].eScaleX : 0;
+    sint32 eScaleY = carType < 28 ? R3DCar::EnvMapInfo[carType].eScaleY : 0;
     for (sint32 i = 0; i < 57; ++i)
     {
         if (offset > filesize - 28)
-            abort();
+            return invalid_scene();
         Transformer::zObj *Nobj = &objects[i];
         memcpy(&Nobj->numVertex, rawData + offset, 2);
         memcpy(&Nobj->numFacet, rawData + offset + 2, 2);
@@ -292,15 +294,15 @@ Transformer::zScene *R3DCar::ReadInCarData(char *filename, Car::tObj *carObj)
         if (Nobj->numVertex != 0)
         {
             if (offset > filesize - Nobj->numVertex * 6)
-                abort();
+                return invalid_scene();
             Nobj->vertex = reinterpret_cast<COORD16 *>(rawData + offset);
             offset += Nobj->numVertex * 6;
             if ((Nobj->numVertex & 1) != 0)
                 offset += 2;
-            if ((ObjectInfo[i][1] & 1) != 0 && carType < 28)
+            if ((R3DCar::ObjectInfo[i][1] & 1) != 0 && carType < 28)
             {
-                if (offset > filesize - Nobj->numVertex * 6)
-                    abort();
+                if (offset > filesize - Nobj->numVertex * 6 || eScaleX == 0 || eScaleY == 0)
+                    return invalid_scene();
                 Nobj->Nvertex = reinterpret_cast<COORD16 *>(rawData + offset);
                 offset += Nobj->numVertex * 6;
                 if ((Nobj->numVertex & 1) != 0)
@@ -317,7 +319,7 @@ Transformer::zScene *R3DCar::ReadInCarData(char *filename, Car::tObj *carObj)
                     vt.vy = Nobj->vertex[j].y + ty;
                     vt.vz = (Nobj->vertex[j].z + tz) >> 2;
                     VectorNormalS(&vt, &nm);
-                    if ((ObjectInfo[i][1] & 0x40) != 0)
+                    if ((R3DCar::ObjectInfo[i][1] & 0x40) != 0)
                     {
                         vt.vx = Nobj->Nvertex[j].x + nm.vx;
                         vt.vy = Nobj->Nvertex[j].y + nm.vy;
@@ -325,11 +327,7 @@ Transformer::zScene *R3DCar::ReadInCarData(char *filename, Car::tObj *carObj)
                         VectorNormalS(&vt, &nm);
                     }
                     sint16 nm_vx = nm.vx;
-                    if (eScaleX == 0)
-                        abort();
                     sint16 scaledX = (sint16)(nm_vx / eScaleX);
-                    if (eScaleY == 0)
-                        abort();
                     sint32 scaledY = nm.vy / eScaleY;
                     nm.vx = (sint16)(nm_vx / 65);
                     nm.vz = (sint16)(nm.vz / 65);
@@ -353,7 +351,7 @@ Transformer::zScene *R3DCar::ReadInCarData(char *filename, Car::tObj *carObj)
         if (Nobj->numFacet != 0)
         {
             if (offset > filesize - Nobj->numFacet * 12)
-                abort();
+                return invalid_scene();
             Nobj->facet = reinterpret_cast<Transformer::zFacet *>(rawData + offset);
             offset += Nobj->numFacet * 12;
         }
@@ -418,6 +416,30 @@ Transformer::zScene *R3DCar::ReadInCarData(char *filename, Car::tObj *carObj)
                     objects[i].uv16 = reinterpret_cast<const uint16 *>(rawData + uvOffsets[i]);
             }
     }
+    return scene;
+}
+
+Transformer::zScene *R3DCar::ReadInCarData(char *filename, Car::tObj *carObj)
+{
+    FUNCTION_MARKER(0x800AE0A8, "NFS4.EXE");
+    char infilename[24];
+    sprintf(infilename, "%s.geo", filename);
+    sint32 filesize = 0;
+    sint32 carType = carObj->render.currentCarType;
+    char *data = locatebig(BigFile, infilename);
+    locatebigentry(BigFile, infilename, 0, 0, &filesize);
+    Transformer::zScene *scene = read_car_scene(data, filesize, carType);
+    if (scene == 0)
+        abort();
+
+    carObj->render.rideHeight = ((uint32)EnvMapInfo[carType].rideHeight << 7);
+    carObj->render.upgradeHeight = ((uint32)EnvMapInfo[carType].upgradeHeight << 7);
+
+    // Keep the original scene available for PS1 packets and game physics.
+    strcat(infilename, ".hd");
+    sint32 hdOffset = 0;
+    if (locatebigentry(BigFile, infilename, 0, &hdOffset, &filesize) != 0 && hdOffset > 0)
+        scene->hdScene = read_car_scene(BigFile + hdOffset, filesize, carType);
     return scene;
 }
 
@@ -566,8 +588,7 @@ void R3DCar::DeInstantiate3DCarMenu(Car::tObj *carObj)
         LoadedSceneCounter[countryFlag][currentCarType] = (char)count;
         if (count == 0)
         {
-            hd_car_normals_forget(LoadedScenePointer[countryFlag][currentCarType]);
-            free(LoadedScenePointer[countryFlag][currentCarType]);
+            release_car_scene(LoadedScenePointer[countryFlag][currentCarType]);
             LoadedScenePointer[countryFlag][currentCarType] = 0;
         }
         CarIO::ReleaseCarCluts(carObj);
@@ -1555,6 +1576,8 @@ void R3DCar::ReadInCarTextureMenu(Car::tObj *carObj, char *bigfile, sint32 reloa
         purgememadr(bigfile);
 }
 
+static coorddef menuHdPositions[57];
+
 void R3DCar::InsertCarFacetMenu(Car::tObj *carObj, DRender::tView *Vi)
 {
     FUNCTION_MARKER(0x800B10FC, "NFS4.EXE");
@@ -1700,8 +1723,7 @@ void R3DCar::InsertCarFacetMenu(Car::tObj *carObj, DRender::tView *Vi)
                     reload = 1;
                     if (count == 0)
                     {
-                        hd_car_normals_forget(LoadedScenePointer[countryFlag][currentCarType]);
-                        free(LoadedScenePointer[countryFlag][currentCarType]);
+                        release_car_scene(LoadedScenePointer[countryFlag][currentCarType]);
                         LoadedScenePointer[countryFlag][currentCarType] = 0;
                     }
                 }
@@ -1725,8 +1747,7 @@ void R3DCar::InsertCarFacetMenu(Car::tObj *carObj, DRender::tView *Vi)
                     strcat(workFile, "h");
                 if (LoadedScenePointer[countryFlag][carType] != 0)
                 {
-                    hd_car_normals_forget(LoadedScenePointer[countryFlag][carType]);
-                    free(LoadedScenePointer[countryFlag][carType]);
+                    release_car_scene(LoadedScenePointer[countryFlag][carType]);
                     LoadedScenePointer[countryFlag][carType] = 0;
                 }
                 LoadedScenePointer[countryFlag][carType] = ReadInCarData(workFile, carObj);
@@ -1744,7 +1765,10 @@ void R3DCar::InsertCarFacetMenu(Car::tObj *carObj, DRender::tView *Vi)
     cop_flag = carType - 22U < 6U;
     if ((InMenu & 0x80) == 0 && carType < 0)
         carObj->render.detail = -1;
-    if (carObj->render.detail < 0)
+    if (carObj->render.detail < 0 || carType < 0 || carType >= 50)
+        return;
+    const Transformer::zScene *scene = LoadedScenePointer[countryFlag][carType];
+    if (scene == 0)
         return;
     if ((InMenu & 0x80) == 0)
     {
@@ -1888,26 +1912,32 @@ void R3DCar::InsertCarFacetMenu(Car::tObj *carObj, DRender::tView *Vi)
         }
         ObjectVisible[i] = (char)code;
     }
-    coorddef parent = LoadedScenePointer[countryFlag][carType]->obj[0]->translation;
-    for (sint32 i = 0; i < 57; ++i)
+    auto place_parts = [&](const Transformer::zScene *partScene, coorddef *positions)
     {
-        Transformer::zObj *obj = LoadedScenePointer[countryFlag][carType]->obj[i];
-        if (obj->numFacet == 0 || ObjectVisible[i] == 0)
-            continue;
-        sint32 suspensionOffset = i == 15 || i >= 47 ? 0 : rideHeight;
-        coorddef translation;
-        translation.x = (obj->translation.x - parent.x);
-        translation.y = ((obj->translation.y - parent.y) - suspensionOffset);
-        translation.z = (obj->translation.z - parent.z);
-        bool inside = carType < 28 && i >= 35 && i <= 40;
-        coorddef tmp;
-        transform(&translation, inside ? &insideMat : &bodyMat, &tmp);
-        translation.x = ((carObj->N.position.x + tmp.x) - Vi->cview.translation.x);
-        translation.y = ((carObj->N.position.y + tmp.y) - Vi->cview.translation.y);
-        translation.z = ((carObj->N.position.z + tmp.z) - Vi->cview.translation.z);
-        transform(&translation, &Vi->cview.mrotationInv, &position[i]);
-        MATRIX3DT_Copy(inside ? orientIMat.m : orientMat.m, R3DCar::orientMat[i].m);
-    }
+        const coorddef &parent = partScene->obj[0]->translation;
+        for (sint32 i = 0; i < 57; ++i)
+        {
+            const Transformer::zObj *obj = partScene->obj[i];
+            if (obj->numFacet == 0 || ObjectVisible[i] == 0)
+                continue;
+            sint32 suspensionOffset = i == 15 || i >= 47 ? 0 : rideHeight;
+            coorddef translation;
+            translation.x = (obj->translation.x - parent.x);
+            translation.y = ((obj->translation.y - parent.y) - suspensionOffset);
+            translation.z = (obj->translation.z - parent.z);
+            bool inside = carType < 28 && i >= 35 && i <= 40;
+            coorddef tmp;
+            transform(&translation, inside ? &insideMat : &bodyMat, &tmp);
+            translation.x = ((carObj->N.position.x + tmp.x) - Vi->cview.translation.x);
+            translation.y = ((carObj->N.position.y + tmp.y) - Vi->cview.translation.y);
+            translation.z = ((carObj->N.position.z + tmp.z) - Vi->cview.translation.z);
+            transform(&translation, &Vi->cview.mrotationInv, &positions[i]);
+            MATRIX3DT_Copy(inside ? orientIMat.m : orientMat.m, R3DCar::orientMat[i].m);
+        }
+    };
+    place_parts(scene, position);
+    if (scene->hdScene != 0)
+        place_parts(scene->hdScene, menuHdPositions);
     TrsProj::TransformProjectVertex(&Vi->cview.mrotationInv, &Vi->cview.translationInv, 1, &carObj->N.position, &center);
     if ((InMenu & 0x80) == 0)
     {
@@ -2074,24 +2104,29 @@ void R3DCar::InsertCarFacetII(Car::tObj *carObj)
 void R3DCar::InsertCarFacetMenuII(Car::tObj *carObj, sint32 light)
 {
     FUNCTION_MARKER(0x800B2760, "NFS4.EXE");
-    sint32 carType = carObj->render.currentCarType;
-    sint32 countryFlag = (uint8)carObj->render.currentCountry >> 7;
-    Transformer::zOverlay *overlay = LoadedScenePointer[countryFlag][carType]->overlay;
-    sint32 rightHandDrive = R3DCar::rightHandDrive;
     if ((InMenu & 0x80) != 0)
         light >>= 1;
     Draw::CarCache *sd = &DrawC::carCache;
     sd->color = (light * 0x10101);
-    if (carObj->render.detail < 0)
+    sint32 carType = carObj->render.currentCarType;
+    if (carObj->render.detail < 0 || carType < 0 || carType >= 50)
+        return;
+    sint32 countryFlag = (uint8)carObj->render.currentCountry >> 7;
+    Transformer::zScene *scene = LoadedScenePointer[countryFlag][carType];
+    if (scene == 0)
         return;
     if (DrawC::PrimStart(&center, carObj, light, sd) < 0)
         return;
-    hd_frontend_capture(carObj, sd);
+    const Transformer::zScene *hdScene = scene->hdScene != 0 ? scene->hdScene : scene;
+    Transformer::zOverlay *overlay = scene->overlay;
+    sint32 rightHandDrive = R3DCar::rightHandDrive;
+    hd_frontend_capture(carObj, sd, hdScene, hdScene != scene ? menuHdPositions : position);
     for (sint32 i = 0; i < 57; ++i)
     {
-        Transformer::zObj *obj = LoadedScenePointer[countryFlag][carType]->obj[i];
+        Transformer::zObj *obj = scene->obj[i];
+        const Transformer::zObj *hdObj = hdScene->obj[i];
         sint32 visible = (uint8)ObjectVisible[i];
-        if (obj->numFacet == 0 || visible == 0)
+        if (visible == 0 || (obj->numFacet == 0 && hdObj->numFacet == 0))
             continue;
         sint32 envmap = (sint8)ObjectInfo[i][1];
         sint32 offset = (sint8)ObjectInfo[i][0];
@@ -2120,7 +2155,8 @@ void R3DCar::InsertCarFacetMenuII(Car::tObj *carObj, sint32 light)
             if ((envmap & 0x80) != 0 && (InMenu & 0x80) != 0)
                 offset = -offset;
             sd->sub_otz = (carObj->render.sub_otz + offset);
-            DrawC::PrimMenu(&orientMat[i], &position[i], obj, overlay, envmap, sd);
+            if (obj->numFacet != 0)
+                DrawC::PrimMenu(&orientMat[i], &position[i], obj, overlay, envmap, sd);
         }
         else
         {
@@ -2150,8 +2186,10 @@ void R3DCar::InsertCarFacetMenuII(Car::tObj *carObj, sint32 light)
             if ((InMenu & 0x80) != 0)
                 type |= 0x8080;
             sd->sub_otz = (carObj->render.sub_otz + offset);
-            hd_frontend_capture_halo(i, obj, type, index, offset);
-            DrawC::PrimHalo(&orientMat[i], &position[i], obj, type, index, 0, sd);
+            if (hdObj->numFacet != 0)
+                hd_frontend_capture_halo(i, hdObj, type, index, offset);
+            if (obj->numFacet != 0)
+                DrawC::PrimHalo(&orientMat[i], &position[i], obj, type, index, 0, sd);
         }
         if (mirror)
             sd->head.mirror ^= 1;
