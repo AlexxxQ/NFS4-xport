@@ -6150,9 +6150,11 @@ struct HdCustomSkySpan
 struct HdCustomSky
 {
     VID_GEOMETRY *mesh;
+    VID_GEOMETRY *moonMesh;
     VID_SHADER *shader;
     VID_TEXTURE *images[16];
     VID_MATERIAL *materials[17];
+    VID_MATERIAL *moonMaterial;
     HdCustomSkySpan *spans;
     uint32 spanCount;
     sint32 track, preset;
@@ -6163,28 +6165,70 @@ static HdCustomSky customSky;
 
 static void hd_custom_sky_release(void)
 {
+    vid_mat_free(customSky.moonMaterial);
     for (uint32 i = 0; i < 17; ++i)
         vid_mat_free(customSky.materials[i]);
     for (uint32 i = 0; i < 16; ++i)
         vid_tex_free(customSky.images[i]);
     vid_mesh_free(customSky.mesh);
+    vid_mesh_free(customSky.moonMesh);
     vid_shader_free(customSky.shader);
     free(customSky.spans);
     memset(&customSky, 0, sizeof(customSky));
 }
 
+static bool hd_custom_moon_create(uint32 image)
+{
+    customSky.moonMesh = vid_mesh_create(6);
+    VID_VERTEX *vertices = vid_mesh_data(customSky.moonMesh);
+    customSky.moonMaterial = vid_mat_create();
+    if (!vertices || !customSky.moonMaterial)
+        return false;
+    static const float corners[6][2] = {{0, 0}, {1, 0}, {0, 1}, {0, 1}, {1, 0}, {1, 1}};
+    for (uint32 i = 0; i < 6; ++i)
+    {
+        VID_VERTEX &v = vertices[i];
+        v = {};
+        for (uint32 j = 0; j < 2; ++j)
+        {
+            v.uv[j] = corners[i][j];
+            v.pos[j] = 2 * v.uv[j] - 1;
+        }
+        v.pos[3] = 1;
+        for (uint32 j = 0; j < 4; ++j)
+            v.color[j] = 1;
+    }
+    vid_mesh_commit(customSky.moonMesh);
+    vid_mesh_static(customSky.moonMesh);
+    VID_MATERIAL_DATA *settings = vid_mat_data(customSky.moonMaterial);
+    settings->shader = customSky.shader;
+    settings->texture = customSky.images[image];
+    settings->blend = VID_BLEND_ALPHA;
+    settings->depth_test = settings->depth_write = settings->cull = settings->repeat = 0;
+    settings->filter = VID_FILTER_LINEAR;
+    vid_mat_commit(customSky.moonMaterial);
+    return true;
+}
+
 static bool hd_custom_sky_read(FILE *file)
 {
-    // NFSSKY1 stores little-endian float vertices, draw spans and RGBA8 images
+    // NFSSKY2 adds a moon image index after the NFSSKY1 header
     static_assert(sizeof(VID_VERTEX) == 40 && sizeof(HdCustomSkySpan) == 16, "SKY disk layout");
     char magic[8];
     uint32 header[3];
     if (xport_fread(magic, 1, sizeof(magic), file) != sizeof(magic) ||
-        memcmp(magic, "NFSSKY1", sizeof(magic)) != 0 ||
         xport_fread(header, sizeof(uint32), 3, file) != 3)
         return false;
     uint32 vertices = header[0], spans = header[1], images = header[2];
     if (vertices == 0 || vertices > 300000 || vertices % 3 || spans == 0 || spans > vertices / 3 || images > 16)
+        return false;
+    uint32 moonImage = 0xffffffffu;
+    if (memcmp(magic, "NFSSKY2", sizeof(magic)) == 0)
+    {
+        if (xport_fread(&moonImage, sizeof(moonImage), 1, file) != 1 || moonImage >= images)
+            return false;
+    }
+    else if (memcmp(magic, "NFSSKY1", sizeof(magic)) != 0)
         return false;
     customSky.mesh = vid_mesh_create(vertices);
     VID_VERTEX *data = vid_mesh_data(customSky.mesh);
@@ -6236,11 +6280,12 @@ static bool hd_custom_sky_read(FILE *file)
         "layout(location=0)in vec4 aPos;layout(location=1)in vec2 aUV;layout(location=2)in vec4 aColor;"
         "uniform vec4 uDraw[4];out vec2 vUV;out vec4 vColor;out float vDepth;out vec2 vFog;"
         "void main(){vec3 p=vec3(dot(uDraw[0].xyz,aPos.xyz),dot(uDraw[1].xyz,aPos.xyz),dot(uDraw[2].xyz,aPos.xyz));"
-        "gl_Position=vec4(p.xy*uDraw[3].xy,p.z*0.9999,p.z);vUV=aUV;vColor=aColor;vDepth=0.0;vFog=vec2(0.0);}";
+        "gl_Position=uDraw[3].z>0.5?vec4(uDraw[0].xy+aPos.xy*uDraw[0].zw,0.0,1.0):"
+        "vec4(p.xy*uDraw[3].xy,p.z*0.9999,p.z);vUV=aUV;vColor=aColor;vDepth=0.0;vFog=vec2(0.0);}";
     static const char fragment[] =
         "void main(){vec4 c=vColor;if(uTextured!=0)c*=texture(uTex,vUV);if(c.a<=0.0)discard;outColor=c;}";
     customSky.shader = vid_shader_create(vertex, fragment);
-    if (!customSky.shader)
+    if (!customSky.shader || (moonImage != 0xffffffffu && !hd_custom_moon_create(moonImage)))
         return false;
     for (uint32 i = 0; i < spans; ++i)
     {
@@ -6341,6 +6386,7 @@ static bool hd_sky_resources(void)
 
 static void hd_celestial_build(sint32 player, float phase, const MATRIXF *camera, const HdViewPose *view, float aspect, float logicalHeight, VID_RECT viewport);
 static void hd_celestial_submit(sint32 player, bool sun);
+static void hd_custom_moon_draw(const MATRIXF *camera, const HdViewPose *view, float aspect, float logicalHeight);
 
 static void hd_sky_parameter(uint32 slot, const SVECTOR points[4], const CVECTOR previousColors[4], const CVECTOR colors[4], const Draw::tPixMap *pixmap, sint32 mode)
 {
@@ -6464,7 +6510,10 @@ static void hd_sky_view(sint32 player, float phase, const MATRIXF *camera, const
         hd_celestial_submit(player, true);
     hd_sky_param_submit(skyEnd, starEnd - skyEnd, phase, camera, view, viewport, logicalHeight);
     if (!cubeRendering)
+    {
+        hd_custom_moon_draw(camera, view, aspect, logicalHeight);
         hd_celestial_submit(player, false);
+    }
     if (customSky.mesh)
         hd_custom_sky_draw(1, camera, view, viewport, logicalHeight);
     else
@@ -6825,6 +6874,21 @@ static bool hd_celestial_center(const SVECTOR *source, const MATRIXF *camera, co
     return true;
 }
 
+static void hd_custom_moon_draw(const MATRIXF *camera, const HdViewPose *view, float aspect, float logicalHeight)
+{
+    if (!customSky.moonMaterial || hd_celestial_enabled == 0 || (skyCurrent.celestialFlags & 8) == 0)
+        return;
+    float x, y;
+    if (!hd_celestial_center(&skyCurrent.moon, camera, view, aspect, logicalHeight, false, &x, &y))
+        return;
+    float width = logicalHeight * aspect;
+    float uniforms[4][4] = {{2 * x / width, 2 * y / logicalHeight, 32 / width, 32 / logicalHeight}};
+    uniforms[3][2] = 1;
+    vid_uniforms(&uniforms[0][0], 4);
+    vid_pass(customSky.moonMaterial);
+    hd_submit(customSky.moonMesh, 0, 0, 6);
+}
+
 static void hd_celestial_parameter(sint32 player, uint32 row, const SVECTOR *source, bool perspective, const float offsets[4][2], const float scales[4], const CVECTOR colors[4], const CVECTOR previousColors[4], const Draw::tPixMap *pixmap, const float *brightness = 0)
 {
     HdParamQuad value = {};
@@ -6916,7 +6980,7 @@ static void hd_celestial_build(sint32 player, float phase, const MATRIXF *camera
             HdCelestialCommand command = {(rows - 1) * 6, 6, -2, true};commands[count++] = command;
         }
     }
-    if ((skyCurrent.celestialFlags & 8) != 0 && skyCurrent.celestialPixmapValid && hd_celestial_center(&skyCurrent.moon, camera, view, aspect, logicalHeight, false, &x, &y))
+    if (!customSky.moonMaterial && (skyCurrent.celestialFlags & 8) != 0 && skyCurrent.celestialPixmapValid && hd_celestial_center(&skyCurrent.moon, camera, view, aspect, logicalHeight, false, &x, &y))
     {
         hd_celestial_parameter_rect(player, rows++, &skyCurrent.moon, false, -16, -16, 16, 16, neutral, &skyCurrent.celestialPixmap);
         HdCelestialCommand command = {(rows - 1) * 6, 6, (skyCurrent.celestialPixmap.tpage >> 5) & 3, false};commands[count++] = command;++hd_moon_quads;
