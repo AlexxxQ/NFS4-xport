@@ -1156,6 +1156,11 @@ void R3DCar::UpdateState(DRender::tView *views, sint32 count, bool advanceEffect
     }
 }
 
+bool R3DCar::CompensateExteriorMirror(sint32 carType)
+{
+    return InMenu == 0 && carType == 1 && GameSetup::gData.mirrorTrack != 0;
+}
+
 sint32 R3DCar::PrepareRenderParts(Car::tObj *carObj, DRender::tView *Vi, sint32 detail, sint32 inside, matrixtdef *matrices, coorddef *positions, char *visible, bool fullDetail, const Transformer::zScene *scene)
 {
     sint32 rideHeight = carObj->render.rideHeight;
@@ -1187,6 +1192,20 @@ sint32 R3DCar::PrepareRenderParts(Car::tObj *carObj, DRender::tView *Vi, sint32 
     if (detail == 2 && carType == 28)
         detail = 1;
     sint32 detailIndex = detail + 2;
+    const bool compensateExterior = CompensateExteriorMirror(carType);
+    matrixtdef reflection;
+    matrixtdef exteriorView;
+    matrixtdef *exteriorViewRotation = &Vi->cview.mrotationInv;
+    if (compensateExterior)
+    {
+        // Reflect offsets and directions about the car's longitudinal plane
+        const sint32 *right = carObj->N.orientMat.m;
+        for (sint32 column = 0; column < 3; ++column)
+            for (sint32 row = 0; row < 3; ++row)
+                reflection.m[row + column * 3] = (row == column ? 65536 : 0) - 2 * fixedmult(right[row], right[column]);
+        Math::fasttransmult(&reflection, &Vi->cview.mrotationInv, &exteriorView);
+        exteriorViewRotation = &exteriorView;
+    }
     matrixtdef bodyMat;
     matrixtdef orientMat;
     matrixtdef insideMat;
@@ -1205,7 +1224,7 @@ sint32 R3DCar::PrepareRenderParts(Car::tObj *carObj, DRender::tView *Vi, sint32 
         if (rightHandDrive != 0)
             roll = (-roll);
         matrixtdef matP;
-        fixedxformz(&bodyMat, carObj->render.bodyRoll);
+        fixedxformz(&bodyMat, compensateExterior ? -carObj->render.bodyRoll : carObj->render.bodyRoll);
         fixedxformx(&matP, ((carObj->render.bodyPitch + 100)));
         Math::fasttransmult(&bodyMat, &matP, &bodyMat);
         Math::fasttransmult(&bodyMat, &carObj->N.orientMat, &bodyMat);
@@ -1213,7 +1232,7 @@ sint32 R3DCar::PrepareRenderParts(Car::tObj *carObj, DRender::tView *Vi, sint32 
         fixedxformz(&bodyIMat, roll);
         Math::fasttransmult(&bodyIMat, &matP, &bodyIMat);
         Math::fasttransmult(&bodyIMat, &insideMat, &insideMat);
-        Math::fasttransmult(&bodyMat, &Vi->cview.mrotationInv, &orientMat);
+        Math::fasttransmult(&bodyMat, exteriorViewRotation, &orientMat);
         Math::fasttransmult(&insideMat, &Vi->cview.mrotationInv, &orientIMat);
     }
     else
@@ -1228,6 +1247,8 @@ sint32 R3DCar::PrepareRenderParts(Car::tObj *carObj, DRender::tView *Vi, sint32 
     sint32 steeringAngle = carObj->control.steering;
     if (carObj->linearVel_ch.z > 0x1E0000)
         steeringAngle = fixeddiv(((uint32)steeringAngle << 16), fixedmult(carObj->linearVel_ch.z, 0x888)) / 65536;
+    if (compensateExterior)
+        steeringAngle = -steeringAngle;
     fixedxformy(&steerMat, ((uint32)steeringAngle << 5));
     for (sint32 i = 0; i < 57; ++i)
     {
@@ -1363,9 +1384,12 @@ sint32 R3DCar::PrepareRenderParts(Car::tObj *carObj, DRender::tView *Vi, sint32 
         translation.x = (obj->translation.x - parent.x);
         translation.y = ((obj->translation.y - parent.y) - suspensionOffset);
         translation.z = (obj->translation.z - parent.z);
-        matrixtdef *matrix = i >= 47 ? &carObj->N.orientMat : (carType < 28 && i >= 35 && i <= 40 ? &insideMat : &bodyMat);
+        bool interior = carType < 28 && i >= 35 && i <= 40;
+        matrixtdef *matrix = i >= 47 ? &carObj->N.orientMat : (interior ? &insideMat : &bodyMat);
         coorddef tmp;
         transform(&translation, matrix, &tmp);
+        if (compensateExterior && !interior)
+            transform(&tmp, &reflection, &tmp);
         translation.x = ((carObj->N.position.x + tmp.x) - Vi->cview.translation.x);
         translation.y = ((carObj->N.position.y + tmp.y) - Vi->cview.translation.y);
         translation.z = ((carObj->N.position.z + tmp.z) - Vi->cview.translation.z);
@@ -1462,7 +1486,7 @@ sint32 R3DCar::PrepareRenderParts(Car::tObj *carObj, DRender::tView *Vi, sint32 
         if (compose)
         {
             Math::fasttransmult(&tmpMat, matrix, &tmpMat);
-            Math::fasttransmult(&tmpMat, &Vi->cview.mrotationInv, &matrices[i]);
+            Math::fasttransmult(&tmpMat, interior ? &Vi->cview.mrotationInv : exteriorViewRotation, &matrices[i]);
         }
         else
             MATRIX3DT_Copy(matrix->m, matrices[i].m);
@@ -2015,6 +2039,7 @@ void R3DCar::InsertCarFacetII(Car::tObj *carObj)
     sint32 worldZ = DrawC::PrimStart(&center, carObj, lightAvg, sd);
     if (worldZ < 0)
         return;
+    bool compensateExterior = CompensateExteriorMirror(carType);
     for (sint32 i = 0; i < 57; ++i)
     {
         Transformer::zObj *obj = LoadedScenePointer[countryFlag][carType]->obj[i];
@@ -2025,7 +2050,7 @@ void R3DCar::InsertCarFacetII(Car::tObj *carObj)
         sint32 offset = (sint8)ObjectInfo[i][0];
         if (carType < 28 && i - 28U < 2U && RecessedLight[carType] != 0)
             offset = -offset;
-        bool mirror = rightHandDrive != 0 && i >= 35 && i < 41;
+        bool mirror = i >= 35 && i < 41 ? rightHandDrive != 0 : compensateExterior;
         if (mirror)
             sd->head.mirror ^= 1;
         if (visible < 17)

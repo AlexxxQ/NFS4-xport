@@ -1805,7 +1805,8 @@ void hd_capture_cars(void)
         memcpy(model->pixmaps, pixmaps, sizeof(model->pixmaps));
         memcpy(model->offsets, offsets, sizeof(offsets));
         memcpy(model->overlayMaps, scene->overlay, sizeof(model->overlayMaps));
-        DrawC::BuildRenderOverlays(car, 0, GameSetup::gData.mirrorTrack != 0, model->overlays);
+        const bool mirroredOverlays = GameSetup::gData.mirrorTrack != 0 && !R3DCar::CompensateExteriorMirror(type);
+        DrawC::BuildRenderOverlays(car, 0, mirroredOverlays, model->overlays);
         bool envMapEnabled = R3DCar::eMapColour.r != 0 || hd_dynamic_reflections_enabled != 0;
         if (model->type != type || model->envMapEnabled != envMapEnabled)
             model->dirty = true;

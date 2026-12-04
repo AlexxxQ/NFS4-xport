@@ -265,7 +265,7 @@ void CarIO::CreateLicense(char *text, sint32 carType, sint32 player)
         }
         start = (start + 6);
     }
-    if (R3DCar::InMenu == 0 && GameSetup::gData.mirrorTrack != 0)
+    if (R3DCar::InMenu == 0 && GameSetup::gData.mirrorTrack != 0 && !R3DCar::CompensateExteriorMirror(carType))
     {
         CopyToShape(thePlate + 6, (sint16 *)((uint8 *)Plate1[player] + 16), 1);
         CopyToShape(thePlate, (sint16 *)((uint8 *)Plate2[player] + 16), 1);

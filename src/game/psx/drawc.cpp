@@ -567,7 +567,8 @@ sint32 DrawC::PrimStart(Draw::tVertex *center, Car::tObj *carObj, sint32 lightAv
     sd->offsetV1 = carObj->render.licenseOffsetV[0];
     sd->offsetU2 = carObj->render.licenseOffsetU[1];
     sd->offsetV2 = carObj->render.licenseOffsetV[1];
-    BuildRenderOverlays(carObj, R3DCar::InMenu, sd->head.mirror, gOverlay);
+    const bool mirroredOverlays = sd->head.mirror != 0 && !R3DCar::CompensateExteriorMirror(carObj->render.currentCarType);
+    BuildRenderOverlays(carObj, R3DCar::InMenu, mirroredOverlays, gOverlay);
     SVECTOR r;
     r.vx = 0;
     r.vz = 0;
