@@ -495,7 +495,7 @@ void Track::LinkMaterials(SerializedGroup *group, sint32 length, Track::tMateria
         if (mats[i].flag & 0x84)
             ++gControllerCount;
     if (gControllerCount != 0)
-        gMatController = reinterpret_cast<tMaterialController *>(BWAllocMem(((uint32)gControllerCount << 4)));
+        gMatController = reinterpret_cast<tMaterialController *>(BWAllocMem(gControllerCount * sizeof(*gMatController)));
     sint32 controlIndex = 0;
     for (sint32 i = 0; i < matCount; ++i, ++mats, ++matList)
     {

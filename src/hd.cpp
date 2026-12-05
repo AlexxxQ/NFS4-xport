@@ -1106,6 +1106,7 @@ struct HdCarModel
     bool highResDirty;
     VID_INDEX *opaqueIndices[8][2];
     uint32 opaqueCounts[8][2];
+    uint32 translucentStarts[8][2];
     uint64 opaqueMasks[8][2];
     uint64 opaqueRevisions[8][57];
     sint16 opaqueDetails[8];
@@ -5126,16 +5127,20 @@ static bool hd_car_opaque_prepare(HdCarModel *car, sint32 bank, sint32 detail, c
             return false;
         uint32 used = 0;
         for (sint32 layer = 0; layer < 2; ++layer)
-        for (sint32 index = 0; index < 57; ++index)
-            if ((masks[side] & ((uint64)1 << index)) != 0)
-            {
-                const HdCarPart *part = car->parts + index;
-                const HdCarSurface *surfaces = part->renderSurfaces[detail];
-                for (uint32 face = 0; face < part->geometry.count / 3; ++face)
-                    if (surfaces[face].valid && surfaces[face].opaque && (surfaces[face].semi && surfaces[face].blend == 0 ? 1 : 0) == layer)
-                        for (uint32 corner = 0; corner < 3; ++corner)
-                            indices[used++] = part->batchFirst + face * 3 + corner;
-            }
+        {
+            if (layer == 1)
+                car->translucentStarts[bank][side] = used;
+            for (sint32 index = 0; index < 57; ++index)
+                if ((masks[side] & ((uint64)1 << index)) != 0)
+                {
+                    const HdCarPart *part = car->parts + index;
+                    const HdCarSurface *surfaces = part->renderSurfaces[detail];
+                    for (uint32 face = 0; face < part->geometry.count / 3; ++face)
+                        if (surfaces[face].valid && surfaces[face].opaque && (surfaces[face].semi && surfaces[face].blend == 0 ? 1 : 0) == layer)
+                            for (uint32 corner = 0; corner < 3; ++corner)
+                                indices[used++] = part->batchFirst + face * 3 + corner;
+                }
+        }
         vid_index_commit(car->opaqueIndices[bank][side], used);
         car->opaqueCounts[bank][side] = used;
         car->opaqueMasks[bank][side] = masks[side];
@@ -5282,18 +5287,24 @@ static void hd_cars_view(float phase, const MATRIXF *camera, const HdViewPose *v
             worldSubmissionValid = false;
             return;
         }
-        for (sint32 side = 0; side < 2; ++side)
-            if (car->opaqueCounts[bank][side] != 0)
+        // Draw both orientations of solid geometry before any depth-writing glass
+        const bool combined = !cubeRendering && cubeReady && hd_dynamic_reflections_enabled != 0 && hd_car_reflections_enabled != 0;
+        for (sint32 layer = 0; layer < 2; ++layer)
+            for (sint32 side = 0; side < 2; ++side)
             {
+                uint32 split = car->translucentStarts[bank][side];
+                uint32 first = layer == 0 ? 0 : split;
+                uint32 end = layer == 0 ? split : car->opaqueCounts[bank][side];
+                if (first == end)
+                    continue;
                 HdWorldChunk mesh = {};
                 mesh.mesh = car->batchMesh;
                 mesh.indices = car->opaqueIndices[bank][side];
-                mesh.count = car->opaqueCounts[bank][side];
+                mesh.count = end - first;
                 mesh.carVariant = (sint16)detail;
-                bool combined = !cubeRendering && cubeReady && hd_dynamic_reflections_enabled != 0 && hd_car_reflections_enabled != 0;
                 VID_MATERIAL *material = combined ? carCubeMaterials[side] : carMaterial[side];
                 vid_pass(material);
-                hd_world_submit(&mesh, &submitModel, camera, view, viewport, logicalHeight, -1, average * 0x10101, slot, 0, 1, 0, 0, detail == 3 ? 1 : 0, 1, 0, material);
+                hd_world_submit(&mesh, &submitModel, camera, view, viewport, logicalHeight, -1, average * 0x10101, slot, 0, 1, 0, first, detail == 3 ? 1 : 0, 1, 0, material);
             }
     }
 }

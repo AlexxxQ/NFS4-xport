@@ -323,7 +323,7 @@ void Fog::InitFogTriggers(void)
     gCurrentKey[0] = head;
     gCurrentKey[1] = head;
     static char label[] = "fog pos";
-    fogslicePos = static_cast<BWorldSm::Pos *>(reservememadr(label, num_player * 132, 0));
+    fogslicePos = static_cast<BWorldSm::Pos *>(reservememadr(label, num_player * sizeof(*fogslicePos), 0));
 }
 
 void Fog::InitFogPositions(void)
@@ -336,6 +336,7 @@ void Fog::InitFogPositions(void)
 void Fog::ReleasePositions(void)
 {
     purgememadr(fogslicePos);
+    fogslicePos = 0;
 }
 
 void TextureProcess::Init(void)
