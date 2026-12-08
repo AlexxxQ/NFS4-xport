@@ -1075,6 +1075,8 @@ struct HdCarPartPose
 
 struct HdCarSurface;
 
+enum { HD_CAR_PART_COUNT = 57, HD_CAR_TRANSFORM_COUNT = 59 };
+
 struct HdCarPart
 {
     uint32 batchFirst;
@@ -1127,6 +1129,11 @@ struct HdCarModel
     uint8 headlights;
     CVECTOR headlightColor;
     HdCarPart parts[57];
+    bool steerFrontShadows;
+    bool frontSteeringMirrored;
+    QUATF previousFrontSteering;
+    QUATF currentFrontSteering;
+    MATRIXF frontShadowModels[4][2];
     Draw::tPixMap pixmaps[51];
     Transformer::zOverlay overlayMaps[90];
     sint16 overlays[51];
@@ -1733,6 +1740,7 @@ static void hd_hold_cars(void)
         HdCarModel *car = carModels + slot;
         for (sint32 corner = 0; corner < 4; ++corner)
             car->shadowPrevious[corner] = car->shadowCurrent[corner];
+        car->previousFrontSteering = car->currentFrontSteering;
         for (sint32 index = 0; index < 57; ++index)
             for (sint32 variant = 0; variant < 4; ++variant)
                 car->parts[index].poses[variant].previous = car->parts[index].poses[variant].current;
@@ -1864,6 +1872,13 @@ void hd_capture_cars(void)
         }
         if (!poseCapture)
             continue;
+        const Transformer::zObj *wheelShadow = scene->obj[5];
+        const bool steerFrontShadows = type < 28 && wheelShadow != 0 && wheelShadow->numFacet != 0
+            && scene->obj[47] != 0 && scene->obj[47]->numFacet != 0
+            && scene->obj[48] != 0 && scene->obj[48]->numFacet != 0;
+        bool resetFrontSteering = carsReset || variantReset || !wasActive || !previous.cars[slot].active
+            || !model->steerFrontShadows;
+        model->steerFrontShadows = steerFrontShadows;
         DRender::tView origin = {0};
         origin.cview.mrotationInv.m[0] = origin.cview.mrotationInv.m[4] = origin.cview.mrotationInv.m[8] = 65536;
         for (sint32 variant = 0; variant < 4; ++variant)
@@ -1871,8 +1886,19 @@ void hd_capture_cars(void)
             matrixtdef matrices[57] = {0};
             coorddef positions[57] = {0};
             char visible[57] = {0};
+            matrixtdef frontSteering = {0};
+            bool captureFrontSteering = steerFrontShadows && variant == 0;
             if (variant != 3 || ((model->inside & 1) != 0 && type < 28))
-                R3DCar::PrepareRenderParts(car, &origin, variant, model->inside, matrices, positions, visible, !model->mediumOnly, scene);
+                R3DCar::PrepareRenderParts(car, &origin, variant, model->inside, matrices, positions, visible, !model->mediumOnly, scene,
+                                           captureFrontSteering ? &frontSteering : 0);
+            if (captureFrontSteering)
+            {
+                model->previousFrontSteering = model->currentFrontSteering;
+                bool mirrored = hd_car_part_rotation(&frontSteering, &model->currentFrontSteering);
+                if (resetFrontSteering || model->frontSteeringMirrored != mirrored)
+                    model->previousFrontSteering = model->currentFrontSteering;
+                model->frontSteeringMirrored = mirrored;
+            }
             for (sint32 index = 0; index < 57; ++index)
             {
                 HdCarPart *part = model->parts + index;
@@ -4134,7 +4160,8 @@ static const char carVertex[] = "layout(location=0) in vec4 aPos; layout(locatio
                                 "layout(location=3) in vec4 aN; layout(location=4) in vec4 aExtra; layout(location=5) in uvec4 aTex; uniform vec4 uDraw[32]; uniform vec4 uParams[2];uniform highp sampler2D uAux3;uniform highp usampler2D uAux0;\n" HD_LIGHTING_VERTEX_GLSL HD_CAR_VERTEX_OUTPUT_GLSL "out vec2 vUV; out vec2 vHDUV; flat out uint vCarUV16; out vec4 vColor; out float vDepth; out vec2 vFog;out vec3 vAtmospherePosition; flat out uvec4 vCarTex; flat out uvec2 vCarWindow;flat out ivec4 vRegion;\n"
                                 "uvec4 meta(uint id){return texelFetch(uAux0,ivec2(int(id),int(uDraw[4].w)),0); }\n"
                                 "void main(){vec4 p=vec4(aPos.xyz,1.0);vec3 localNormal=aExtra.xyz;p.xyz+=localNormal*(aN.w*(1.0/256.0)*inversesqrt(max(dot(localNormal,localNormal),0.00000001)));bool batch=uParams[1].x>0.5&&uDraw[6].x<2.5;"
-                                "if(batch){int row=(int(uDraw[4].w)*4+int(uDraw[30].w))*57+int(aTex.w&32767u);int column=(row&3)*3;row>>=2;vec4 x=texelFetch(uAux3,ivec2(column,row),0),y=texelFetch(uAux3,ivec2(column+1,row),0),z=texelFetch(uAux3,ivec2(column+2,row),0);"
+                                "uint partTransform=aTex.w&32767u;"
+                                "if(batch){int row=(int(uDraw[4].w)*4+int(uDraw[30].w))*59+int(partTransform);int column=(row&3)*3;row>>=2;vec4 x=texelFetch(uAux3,ivec2(column,row),0),y=texelFetch(uAux3,ivec2(column+1,row),0),z=texelFetch(uAux3,ivec2(column+2,row),0);"
                                 "p=vec4(dot(x,p),dot(y,p),dot(z,p),1.0);localNormal=vec3(dot(x.xyz,localNormal),dot(y.xyz,localNormal),dot(z.xyz,localNormal));}"
                                 "vec3 c=vec3(dot(uDraw[0],p),dot(uDraw[1],p),dot(uDraw[2],p));\n"
                                 "uint index=aTex.x;uint mode=aTex.z&9u;uint flags=0u;vec2 offset=vec2(0.0);uvec4 settings=meta(193u);\n"
@@ -4142,14 +4169,21 @@ static const char carVertex[] = "layout(location=0) in vec4 aPos; layout(locatio
                                 "if((aTex.y&1008u)!=0u){flags&=(aTex.y&4095u)>>4;if(flags!=0u){while((flags&3u)==0u)flags>>=2;}}}\n"
                                 "uint which=flags&3u;if(which!=0u){uint map=index*3u+which-1u;if(map<90u){uvec4 o=meta(51u+map);\n"
                                 "int signedOffset=int(o.x);if(signedOffset>=32768)signedOffset-=65536;index=uint(int(index)+signedOffset);offset=vec2(o.yz); }else index=65535u;}\n"
+                                "bool housingUV=(aTex.w&32768u)!=0u&&(partTransform==28u||partTransform==29u)&&mode==8u&&aTex.x==29u&&(aTex.y&1u)==0u;"
+                                "if(housingUV&&index==35u&&(meta(35u).w&7u)==0u&&(meta(29u).w&7u)!=0u){index=29u;offset=vec2(0.0);}"
                                 "uvec4 info=index<settings.z?meta(index):uvec4(0u);\n"
                                 "if(which==0u&&mode==0u){uvec4 uv=meta(192u);if((aTex.z&2u)!=0u){if((aTex.y&1u)==0u||uDraw[6].w>0.5)offset=vec2(uv.xy); }\n"
                                 "else if((info.z&127u)!=0u)offset=(info.z&2u)!=0u?vec2(settings.xy):vec2(uv.zw); }\n"
-                                "bool uv16=(aTex.w&32768u)!=0u&&mode==0u&&which==0u;vCarUV16=uv16?1u:0u;vHDUV=uv16?(aUV+offset)/256.0:vec2(0.0);"
+                                "bool uv16=(aTex.w&32768u)!=0u&&mode==0u&&which==0u;"
+                                "bool signalUV=(aTex.w&32768u)!=0u&&mode==8u&&aTex.x==28u&&(index==28u||index==34u)&&meta(135u).x==6u&&meta(135u).z!=88u;"
+                                "bool frontLightUV=(aTex.w&32768u)!=0u&&partTransform==22u&&index==38u&&mode==8u&&(aTex.y&1u)==0u;"
+                                "bool wheelShadowUV=(aTex.w&32768u)!=0u&&(partTransform==5u||partTransform==57u||partTransform==58u)&&index==32u&&mode==8u&&(aTex.y&1u)!=0u;"
+                                "vCarUV16=uv16||signalUV||frontLightUV||wheelShadowUV||(housingUV&&index==29u)?1u:0u;vec2 hdOffset=offset;if(signalUV&&hdOffset.y>=128.0)hdOffset.y-=256.0;"
+                                "vHDUV=(vCarUV16!=0u)?(aUV+hdOffset)/256.0:vec2(0.0);"
                                 "vUV=uv16?mod(aUV*(255.0/256.0)+offset,256.0)+vec2(0.5):vec2(uvec2(((aTex.w&32768u)!=0u?round(aUV*(255.0/256.0)):aUV)+offset)&uvec2(255u))+vec2(0.5);vColor=vec4(mode==8u&&(flags&128u)!=0u?vec3(128.0/255.0):uDraw[5].rgb,1.0);\n"
                                 "uint semi=mode==0u?(aTex.z&2u)!=0u?aTex.y&1u:0u:(mode&8u)!=0u?aTex.y&1u:0u;\n"
                                 "if(uDraw[6].w>0.5&&mode==0u)semi=0u;vReflective=(aTex.z&1u)!=0u&&(info.z&3u)==0u?1.0:0.0;vLocalNormal=localNormal;vEnvironmentNormal=aN.xyz;vCarFlags=uvec3(mode,flags,aTex.y);\n"
-                                "vDepth=c.z;vFog=vec2(0.0);vAtmospherePosition=c;vCarTex=uvec4(info.xy,semi,index<settings.z?1u:0u);uint hdPage=info.w&7u;if(hdPage>0u&&hdPage<=6u)vCarTex.w|=2u|(hdPage<<2)|(info.w&32u);vRegion=index<settings.z?ivec4(meta(198u+index)):ivec4(0);\n"
+                                "vDepth=c.z;vFog=vec2(0.0);vAtmospherePosition=c;vCarTex=uvec4(info.xy,semi,index<settings.z?1u:0u);uint hdPage=info.w&7u;if(hdPage>0u&&hdPage<=6u)vCarTex.w|=2u|(hdPage<<2)|(info.w&32u)|(wheelShadowUV?64u:0u);vRegion=index<settings.z?ivec4(meta(198u+index)):ivec4(0);\n"
                                 "if(uDraw[6].x>2.5){uvec4 map=meta(197u);vUV=aUV+vec2(0.5);vColor=aColor/255.0;vCarTex=uvec4(map.xy,2u,1u); }\n"
                                 "float decal=uDraw[6].w>0.5?0.0:max(aExtra.w,(info.z&3u)!=0u?0.25:0.0);float biased=max(c.z-decal,0.0001);"
                                 "float clipZ=decal>0.0?(biased*uDraw[3].z+uDraw[3].w)*c.z/biased:c.z*uDraw[3].z+uDraw[3].w;"
@@ -4168,6 +4202,8 @@ static const char carVertex[] = "layout(location=0) in vec4 aPos; layout(locatio
     "if((tex.w&1u)==0u)discard;bool semi=tex.z!=0u;uint stp=uint(uParams[0].x);\n" \
     "if(uParams[0].z>1.5){if(!semi||(!premul&&((tex.y>>5)&3u)!=uint(uParams[0].w)))discard;stp=2u;}\n" \
     "else if(uParams[0].z>0.5)stp=semi?1u:0u;else if(!semi)stp=0u;\n" \
+    "if((tex.w&64u)!=0u){float layer=uDraw[4].w*6.0+float(((tex.w>>2)&7u)-1u);float opacity=texture(uAux4,vec3(vHDUV,layer)).a;" \
+    "if(opacity<=0.0)discard;outColor=vec4(vec3(opacity*(1.0-hdFogAmount())),1.0);return;}\n" \
     "uvec2 pixel=uvec2(ivec2(floor(uv)));pixel=(pixel&(~carWindow))|(carOrigin&carWindow);uint word=vidPsxDecode(tex.y,tex.x,ivec2(pixel));bool integrated=uParams[1].z>0.5&&semi&&blend==0u;if(integrated)stp=(word&32768u)!=0u?2u:1u;\n" \
     "vec4 c=hdPsxColor(uv,tex.y,tex.x,region,stp,word);if((tex.w&2u)!=0u){bool exactHD=vCarUV16!=0u;vec2 p=exactHD?vHDUV*512.0:uv*2.0+vec2(0.5);if(!exactHD&&region.z>0&&region.w>0)p=clamp(p,vec2(region.xy)*2.0+vec2(0.5),vec2(region.xy+region.zw)*2.0-vec2(0.5));float layer=uDraw[4].w*6.0+float(((tex.w>>2)&7u)-1u);vec3 palette=c.rgb;c=texture(uAux4,vec3(p/512.0,layer));if((tex.w&32u)!=0u)c.rgb=hdWheelUpgrade(c.rgb,palette);}\n" \
     "vec3 lit=hdCarSun(hdCarEnvironment(hdLighting(clamp(c.rgb*tint*(255.0/128.0),0.0,1.0),c.rgb)));if(c.a==0.0)discard;outColor=integrated?hdPsxPremultiplied(hdFog(lit),0u,(word&32768u)!=0u):premul?hdPsxPremultiplied(additive?lit*(1.0-hdFogAmount()):hdFog(lit),blend,true):vec4(hdFog(lit),uParams[0].y); }\n"
@@ -4216,7 +4252,7 @@ static VID_MATERIAL *hd_car_material(uint32 blend, bool depthWrite, float stpCla
 static bool hd_car_resources(void)
 {
     if (carTransforms == 0)
-        carTransforms = vid_tex_create_fmt(12, (9 * 4 * 57 + 3) / 4, VID_RGBA32F);
+        carTransforms = vid_tex_create_fmt(12, (9 * 4 * HD_CAR_TRANSFORM_COUNT + 3) / 4, VID_RGBA32F);
     if (carTransforms == 0)
         return false;
     if (carShader == 0)
@@ -4453,6 +4489,30 @@ static float hd_car_decal_separation(const HdCarModel *car, sint32 part, const C
     return found ? closest + 0.25f : 0.0f;
 }
 
+static sint32 hd_car_front_shadow_wheel(const HdCarModel *car, sint32 part, const Transformer::zFacet *facet)
+{
+    if (!car->steerFrontShadows || part != 5 || facet->textureIndex != 32 || (facet->flag & 1) == 0)
+        return -1;
+    const Transformer::zObj *object = car->parts[5].object;
+    const coorddef &parent = car->scene->obj[0]->translation;
+    const float centerX = (parent.x - object->translation.x) / 256.0f;
+    const float centerZ = (parent.z - object->translation.z) / 256.0f;
+    const uint8 ids[3] = {facet->vertexId0, facet->vertexId1, facet->vertexId2};
+    sint32 side = -1;
+    for (sint32 corner = 0; corner < 3; ++corner)
+    {
+        const uint8 id = ids[corner];
+        const float *position = object->vertex32 != 0 ? object->vertex32 + id * 3 : 0;
+        const float x = position != 0 ? position[0] : object->vertex[id].x;
+        const float z = position != 0 ? position[2] : object->vertex[id].z;
+        const sint32 wheel = x > centerX ? 1 : 0;
+        if (z <= centerZ || (side >= 0 && wheel != side))
+            return -1;
+        side = wheel;
+    }
+    return side;
+}
+
 static bool hd_car_build(HdCarModel *car)
 {
     if (!car->dirty)
@@ -4532,6 +4592,8 @@ static bool hd_car_build(HdCarModel *car)
             sint32 envmap = car->type >= 28 ? 0x22 : (uint8)R3DCar::ObjectInfo[index][1];
             if (car->type < 28 && !car->envMapEnabled)
                 envmap &= 0xFE;
+            const sint32 frontWheel = hd_car_front_shadow_wheel(car, index, facet);
+            const uint16 transformIndex = (uint16)(frontWheel >= 0 ? HD_CAR_PART_COUNT + frontWheel : index);
             part->facets[used / 3] = face;
             for (sint32 corner = 0; corner < 3; ++corner)
             {
@@ -4592,13 +4654,12 @@ static bool hd_car_build(HdCarModel *car)
                 vertex->tex[0] = facet->textureIndex;
                 vertex->tex[1] = (uint16)facet->flag;
                 vertex->tex[2] = (uint16)envmap;
+                vertex->tex[3] |= transformIndex;
             }
         }
         free(normals);
         part->batchFirst = batchUsed;
         memcpy(batchVertices + batchUsed, vertices, used * sizeof(*vertices));
-        for (uint32 vertex = 0; vertex < used; ++vertex)
-            batchVertices[batchUsed + vertex].tex[3] = (uint16)(index | ((object->uv16 != 0 || object->uv32 != 0) ? 32768 : 0));
         batchUsed += used;
         vid_mesh_commit(mesh);
         vid_mesh_static(mesh);
@@ -4626,6 +4687,43 @@ static void hd_car_part_model(HdCarPart *part, sint32 detail, float phase, MATRI
     *model = part->renderPose[detail];
 }
 
+static void hd_car_front_shadow_model(HdCarModel *car, sint32 detail, sint32 side, MATRIXF *model)
+{
+    const HdCarPart *wheel = car->parts + 47 + side;
+    const HdCarPartPose &pose = wheel->poses[detail];
+    if (pose.visible == 0)
+    {
+        hd_car_part_model(car->parts + 5, detail, poseRenderPhase, model);
+        return;
+    }
+
+    HdPose from = pose.previous;
+    HdPose to = pose.current;
+    from.rotation = car->previousFrontSteering;
+    to.rotation = car->currentFrontSteering;
+    hd_mix_pose(&from, &to, poseRenderPhase, model, 0);
+
+    // The source vertices are relative to the shadow mesh, not the wheel hub.
+    const coorddef &hub = wheel->object->translation;
+    const coorddef &origin = car->parts[5].object->translation;
+    const float pivot[3] = {(hub.x - origin.x) / 256.0f, (hub.y - origin.y) / 256.0f, (hub.z - origin.z) / 256.0f};
+    for (sint32 row = 0; row < 3; ++row)
+        for (sint32 column = 0; column < 3; ++column)
+        {
+            model->m[row][column] *= column == 0 && car->frontSteeringMirrored ? -0.25f : 0.25f;
+            model->t[row] -= model->m[row][column] * pivot[column];
+        }
+}
+
+static void hd_car_store_transform(float *record, const MATRIXF *model)
+{
+    for (sint32 row = 0; row < 3; ++row)
+    {
+        memcpy(record + row * 4, model->m[row], 3 * sizeof(float));
+        record[row * 4 + 3] = model->t[row] - worldBatchOrigin.v[row];
+    }
+}
+
 static bool hd_cars_prepare(void)
 {
     for (sint32 slot = 0; slot < 9; ++slot)
@@ -4635,20 +4733,26 @@ static bool hd_cars_prepare(void)
     for (sint32 slot = 0; slot < 9; ++slot)
         if (carModels[slot].active)
             for (sint32 detail = 0; detail < 4; ++detail)
-                for (sint32 part = 0; part < 57; ++part)
+            {
+                HdCarModel *car = carModels + slot;
+                float *records = transforms + (slot * 4 + detail) * HD_CAR_TRANSFORM_COUNT * 12;
+                for (sint32 part = 0; part < HD_CAR_PART_COUNT; ++part)
                 {
-                    const HdCarPart *source = carModels[slot].parts + part;
+                    HdCarPart *source = car->parts + part;
                     if (source->geometry.count == 0 || source->poses[detail].visible == 0 || source->poses[detail].visible >= 17)
                         continue;
                     MATRIXF model;
-                    hd_car_part_model(carModels[slot].parts + part, detail, poseRenderPhase, &model);
-                    float *record = transforms + ((slot * 4 + detail) * 57 + part) * 12;
-                    for (sint32 row = 0; row < 3; ++row)
-                    {
-                        memcpy(record + row * 4, model.m[row], 3 * sizeof(float));
-                        record[row * 4 + 3] = model.t[row] - worldBatchOrigin.v[row];
-                    }
+                    hd_car_part_model(source, detail, poseRenderPhase, &model);
+                    hd_car_store_transform(records + part * 12, &model);
                 }
+                if (car->steerFrontShadows && car->parts[5].poses[detail].visible != 0)
+                    for (sint32 side = 0; side < 2; ++side)
+                    {
+                        MATRIXF *model = &car->frontShadowModels[detail][side];
+                        hd_car_front_shadow_model(car, detail, side, model);
+                        hd_car_store_transform(records + (HD_CAR_PART_COUNT + side) * 12, model);
+                    }
+            }
     vid_tex_commit(carTransforms);
     return true;
 }
@@ -4954,6 +5058,14 @@ static uint8 hd_car_facet_coverage(const Draw::tPixMap *pixmap, const Transforme
     return coverage;
 }
 
+static bool hd_car_has_hd_page(const HdCarModel *car, sint32 texture)
+{
+    const uint8 page = car->highResSource[texture];
+    const uint8 paint = car->highResColor[texture];
+    return page < 6 && car->highResPixels[page] != 0
+        && (paint >= 16 || (car->source != 0 && paint == car->source->render.colorIndex));
+}
+
 static bool hd_car_surface(const HdCarModel *car, sint32 part, const Transformer::zFacet *facet, sint32 detail, HdCarSurface *surface)
 {
     sint32 envmap = car->type >= 28 ? 0x22 : (uint8)R3DCar::ObjectInfo[part][1];
@@ -4986,6 +5098,15 @@ static bool hd_car_surface(const HdCarModel *car, sint32 part, const Transformer
         u = car->overlayMaps[map].u;
         v = car->overlayMaps[map].v;
     }
+    const Transformer::zObj *object = car->parts[part].object;
+    const bool preciseUV = object->uv16 != 0 || object->uv32 != 0;
+    const bool housing = (part == 28 || part == 29) && facet->textureIndex == 29
+        && mode == 8 && (flags & 1) == 0 && preciseUV;
+    if (housing && texture == 35 && !hd_car_has_hd_page(car, 35) && hd_car_has_hd_page(car, 29))
+    {
+        texture = 29;
+        u = v = 0;
+    }
     if (texture < 0 || texture >= car->pixmapCount)
         return false;
     if (which == 0 && mode == 0)
@@ -5004,7 +5125,17 @@ static bool hd_car_surface(const HdCarModel *car, sint32 part, const Transformer
             v = car->offsets[offset + 1];
         }
     }
-    uint8 coverage = hd_car_facet_coverage(car->pixmaps + texture, facet, u, v, surface);
+    const bool wheelShadow = part == 5 && texture == 32 && mode == 8 && (flags & 1) != 0 && preciseUV;
+    const bool relocatedSignal = car->type == 1 && mode == 8 && facet->textureIndex == 28
+        && (texture == 28 || texture == 34) && car->overlayMaps[28 * 3].v != 88;
+    const bool frontLightDecal = part == 22 && texture == 38 && mode == 8 && (flags & 1) == 0 && preciseUV;
+    const bool bumperDetail = (part == 12 || part == 13) && (texture == 17 || texture == 38)
+        && mode == 0 && (flags & 1) == 0 && preciseUV;
+    const bool useHdCoverage = (wheelShadow || relocatedSignal || frontLightDecal || (housing && texture == 29) || bumperDetail)
+        && hd_car_has_hd_page(car, texture);
+    // The exported mask supplies the coverage for a subtractive wheel shadow.
+    uint8 coverage = useHdCoverage ? (wheelShadow ? 2 : 1)
+        : hd_car_facet_coverage(car->pixmaps + texture, facet, u, v, surface);
     surface->castsShadow = (car->pixmaps[texture].flag & 3) == 0;
     surface->blend = (car->pixmaps[texture].tpage >> 5) & 3;
     surface->semi = (flags & 1) != 0 && ((mode == 0 && (envmap & 2) != 0 && detail != 3) || (mode & 8) != 0);
@@ -5224,7 +5355,9 @@ static void hd_cars_view(float phase, const MATRIXF *camera, const HdViewPose *v
                         if (!surface->valid || !surface->semi || surface->blend == 0)
                             continue;
                         const Transformer::zFacet *source = part->object->facet + part->facets[face];
-                        sint32 bucket = hd_car_facet_bucket(part->object, source, &model, camera, 0);
+                        const sint32 frontWheel = hd_car_front_shadow_wheel(car, index, source);
+                        const MATRIXF *faceModel = frontWheel >= 0 ? &car->frontShadowModels[detail][frontWheel] : &model;
+                        sint32 bucket = hd_car_facet_bucket(part->object, source, faceModel, camera, 0);
                         HdOrderKey key = {bucket, HD_ORDER_CARS, (uint32)slot, 0, (uint32)(slot * 57 + index), part->object->numFacet - 1 - part->facets[face], 1};
                         HdWorldChunk mesh = part->geometry;
                         mesh.mesh = car->batchMesh;
@@ -5241,7 +5374,9 @@ static void hd_cars_view(float phase, const MATRIXF *camera, const HdViewPose *v
                 const Transformer::zFacet *source = part->object->facet + part->facets[face];
                 if (!surface.valid)
                     continue;
-                sint32 bucket = hd_car_facet_bucket(part->object, source, &model, camera, order->bias + pose->orderOffset + surface.bias);
+                const sint32 frontWheel = hd_car_front_shadow_wheel(car, index, source);
+                const MATRIXF *faceModel = frontWheel >= 0 ? &car->frontShadowModels[detail][frontWheel] : &model;
+                sint32 bucket = hd_car_facet_bucket(part->object, source, faceModel, camera, order->bias + pose->orderOffset + surface.bias);
                 if (bucket < 0 || bucket >= order->size)
                     continue;
                 HdWorldChunk mesh = part->geometry;

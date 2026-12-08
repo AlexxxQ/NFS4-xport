@@ -58,6 +58,14 @@ struct HdFrontendDraw
     uint32 first;
     sint32 part;
     sint32 bucket;
+    bool hdGlass;
+    bool foregroundMirror;
+};
+
+enum
+{
+    MENU_CAR_PAINT_LAYER = -2, MENU_CAR_MIRROR_LAYER = -1,
+    MENU_CAR_DEPTH_PASS = 6, MENU_CAR_GLASS_PASS, MENU_CAR_PASS_COUNT
 };
 
 struct HdFrontendHaloFrame
@@ -131,7 +139,7 @@ static VID_SHADER *menuShader;
 static VID_TEXTURE *menuMetadata;
 static VID_TEXTURE *menuHighResTextures;
 static const uint8 *menuHighResSource[4][6];
-static VID_MATERIAL *menuMaterials[2][6];
+static VID_MATERIAL *menuMaterials[2][2][MENU_CAR_PASS_COUNT];
 static VID_SHADER *backdropShader;
 static VID_MATERIAL *backdropMaterials[6];
 static float menuMapping[4] = {1, 1, 0, 0};
@@ -718,24 +726,36 @@ static bool hd_frontend_backdrop_render(sint32 slot, uint32 layers = 7)
 }
 
 static const char menuVertex[] = "layout(location=0)in vec4 aPos;layout(location=1)in vec2 aUV;layout(location=3)in vec4 aN;layout(location=5)in uvec4 aTex;\n"
-                                 "uniform vec4 uDraw[11];uniform highp usampler2D uAux0;out vec2 vUV;out vec2 vHDUV;flat out uint vMenuUV16;out vec4 vColor;out float vDepth;out vec2 vFog;flat out uvec4 vMenuTex;flat out ivec4 vRegion;smooth out vec3 vMenuNormal;flat out uint vMenuFacet;\n"
+                                 "uniform vec4 uDraw[12];uniform highp usampler2D uAux0;out vec2 vUV;out vec2 vHDUV;flat out uint vMenuUV16;out vec4 vColor;out float vDepth;out vec2 vFog;flat out uvec4 vMenuTex;flat out ivec4 vRegion;smooth out vec3 vMenuNormal;flat out uint vMenuFacet;\n"
                                  "uvec4 meta(uint i){return texelFetch(uAux0,ivec2(int(i),int(uDraw[3].w)),0);}\n"
                                  "void main(){vec4 p=vec4(aPos.xyz,1.0);vec3 c=vec3(dot(uDraw[0],p),dot(uDraw[1],p),dot(uDraw[2],p));uint index=aTex.x;uint mode=uint(uDraw[4].w)&9u;uint flags=(mode&8u)!=0u?meta(141u+index).x:0u;\n"
                                  "flags=(aTex.y&32768u)!=0u?flags>>8:flags&255u;if((aTex.y&1008u)!=0u){flags&=(aTex.y&4095u)>>4;if(flags!=0u){while((flags&3u)==0u)flags>>=2;}}\n"
                                  "uint which=flags&3u;ivec2 offset=ivec2(0);if(which!=0u){uvec4 o=meta(51u+index*3u+which-1u);int d=int(o.x);if(d>=32768)d-=65536;index=uint(int(index)+d);offset=ivec2(o.yz);}\n"
+                                 "bool housingUV=(aTex.w&32768u)!=0u&&mode==8u&&aTex.x==29u&&(aTex.y&1u)==0u;"
+                                 "if(housingUV&&index==35u&&(meta(35u).w&7u)==0u&&(meta(29u).w&7u)!=0u){index=29u;offset=ivec2(0);}"
                                  "uvec4 settings=meta(192u);uvec4 info=index<settings.z?meta(index):uvec4(0u);if(which==0u&&mode==0u){if((uint(uDraw[4].w)&2u)!=0u){if((aTex.y&1u)==0u)offset=ivec2(settings.xy);}else if((info.z&127u)!=0u){uvec4 license=meta(194u);offset=(info.z&2u)!=0u?ivec2(license.zw):ivec2(license.xy);}}\n"
-                                 "bool uv16=(aTex.w&32768u)!=0u&&mode==0u&&which==0u;vMenuUV16=uv16?1u:0u;vHDUV=uv16?(aUV+vec2(offset))/256.0:vec2(0.0);"
+                                 "bool uv16=(aTex.w&32768u)!=0u&&mode==0u&&which==0u;"
+                                 "bool signalUV=(aTex.w&32768u)!=0u&&mode==8u&&aTex.x==28u&&(index==28u||index==34u)&&meta(135u).x==6u&&meta(135u).z!=88u;"
+                                 "bool frontLightUV=(aTex.w&32768u)!=0u&&mode==8u&&index==38u&&(aTex.y&1u)==0u;"
+                                 "vMenuUV16=uv16||signalUV||frontLightUV||(housingUV&&index==29u)?1u:0u;ivec2 hdOffset=offset;if(signalUV&&hdOffset.y>=128)hdOffset.y-=256;"
+                                 "vHDUV=(vMenuUV16!=0u)?(aUV+vec2(hdOffset))/256.0:vec2(0.0);"
                                  "vUV=uv16?mod(aUV*(255.0/256.0)+vec2(offset),256.0)+vec2(0.5):vec2(uvec2(ivec2((aTex.w&32768u)!=0u?round(aUV*(255.0/256.0)):aUV)+offset)&uvec2(255u))+vec2(0.5);vColor=vec4(mode==8u&&(flags&128u)!=0u?vec3(128.0/255.0):uDraw[4].rgb,1.0);vMenuTex=uvec4(info.xy,mode==0u?((uint(uDraw[4].w)&2u)!=0u?aTex.y&1u:0u):(mode&8u)!=0u?aTex.y&1u:0u,index<settings.z?1u:0u);uint hdPage=info.w&7u;if(hdPage>0u&&hdPage<=6u)vMenuTex.w|=2u|(hdPage<<2)|(info.w&32u);vRegion=index<settings.z?ivec4(meta(198u+index)):ivec4(0);\n"
                                  "vMenuNormal=aN.xyz;vMenuFacet=aTex.y;\n"
                                  "vDepth=c.z;vFog=vec2(0.0);gl_Position=vec4(c.x*uDraw[3].x+c.z*uDraw[3].y,c.z*uDraw[3].z-c.y*uDraw[9].w,1.0000305*c.z-2.0000305,c.z);gl_Position.xy=gl_Position.xy*uDraw[10].xy+gl_Position.w*uDraw[10].zw;}\n";
 
-static const char menuFragment[] = "flat in uvec4 vMenuTex;flat in ivec4 vRegion;flat in uint vMenuUV16;in vec2 vHDUV;smooth in vec3 vMenuNormal;flat in uint vMenuFacet;uniform vec4 uDraw[11];uniform highp usampler2D uAux0;uniform highp sampler2DArray uAux4;\n" VID_PSX_SAMPLING_GLSL HD_VRAM_WORD_GLSL HD_PSX_COLOR_GLSL HD_WHEEL_UPGRADE_GLSL "uvec4 menuMeta(uint id){return texelFetch(uAux0,ivec2(int(id),int(uDraw[3].w)),0);}\n"
+static const char menuFragment[] = "flat in uvec4 vMenuTex;flat in ivec4 vRegion;flat in uint vMenuUV16;in vec2 vHDUV;smooth in vec3 vMenuNormal;flat in uint vMenuFacet;uniform vec4 uDraw[12];uniform highp usampler2D uAux0;uniform highp sampler2DArray uAux4;\n" VID_PSX_SAMPLING_GLSL HD_VRAM_WORD_GLSL HD_PSX_COLOR_GLSL HD_WHEEL_UPGRADE_GLSL "uvec4 menuMeta(uint id){return texelFetch(uAux0,ivec2(int(id),int(uDraw[3].w)),0);}\n"
                                    "void main(){vec2 uv=vUV;vec3 tint=vColor.rgb;uvec4 tex=vMenuTex;ivec4 region=vRegion;if(uDraw[5].x>0.5){vec3 n=vec3(dot(uDraw[6].xyz,vMenuNormal),dot(uDraw[7].xyz,vMenuNormal),dot(uDraw[8].xyz,vMenuNormal));uvec4 e=menuMeta(193u);"
                                    "uv=vec2(n.x,abs(n.z))+vec2(e.z+64u,e.w)+vec2(0.5);region=ivec4(menuMeta(195u));"
                                    "if(region.z>0&&region.w>0)uv=clamp(uv,vec2(region.xy)+vec2(0.5),vec2(region.xy+region.zw)-vec2(0.5));else uv=mod(uv-vec2(0.5),vec2(256.0))+vec2(0.5);"
                                    "tint=(vMenuFacet&4u)!=0u?uDraw[9].rgb:uDraw[5].yzw;tex=uvec4(e.xy,1u,1u);}if((tex.w&1u)==0u)discard;uint word=vidPsxDecode(tex.y,tex.x,ivec2(floor(uv)));if(word==0u&&(tex.w&2u)==0u)discard;uint pass=uint(uParams[0].x);bool semi=tex.z!=0u;bool stp=(word&32768u)!=0u;\n"
-                                   "if(pass==0u){if(semi)discard;}else if(pass==1u){if(!semi||stp)discard;}else{if(!semi||!stp||((tex.y>>5)&3u)!=pass-2u)discard;}\n"
-                                   "vec4 color=hdPsxColor(uv,tex.y,tex.x,region,pass==0u?0u:pass==1u?1u:2u,word);if((tex.w&2u)!=0u){bool exactHD=vMenuUV16!=0u&&uDraw[5].x<=0.5;vec2 p=exactHD?vHDUV*512.0:uv*2.0+vec2(0.5);if(!exactHD&&region.z>0&&region.w>0)p=clamp(p,vec2(region.xy)*2.0+vec2(0.5),vec2(region.xy+region.zw)*2.0-vec2(0.5));float layer=uDraw[3].w*6.0+float(((tex.w>>2)&7u)-1u);vec3 palette=color.rgb;color=texture(uAux4,vec3(p/512.0,layer));if((tex.w&32u)!=0u)color.rgb=hdWheelUpgrade(color.rgb,palette);}if(color.a==0.0)discard;outColor=vec4(clamp(color.rgb*tint*(255.0/128.0),0.0,1.0),uParams[0].y);}\n";
+                                   "bool glass=uDraw[11].x>0.5&&uDraw[5].x<=0.5&&(tex.w&2u)!=0u;"
+                                   "if(pass==6u&&!glass&&semi&&stp)discard;"
+                                   "if(pass<6u&&!glass){if(pass==0u){if(semi)discard;}else if(pass==1u){if(!semi||stp)discard;}else{if(!semi||!stp||((tex.y>>5)&3u)!=pass-2u)discard;}}\n"
+                                   "uint alphaClass=pass==6u?(semi?1u:0u):pass==0u?0u:pass==1u?1u:2u;"
+                                   "vec4 color=hdPsxColor(uv,tex.y,tex.x,region,alphaClass,word);if((tex.w&2u)!=0u){bool exactHD=vMenuUV16!=0u&&uDraw[5].x<=0.5;vec2 p=exactHD?vHDUV*512.0:uv*2.0+vec2(0.5);if(!exactHD&&region.z>0&&region.w>0)p=clamp(p,vec2(region.xy)*2.0+vec2(0.5),vec2(region.xy+region.zw)*2.0-vec2(0.5));float layer=uDraw[3].w*6.0+float(((tex.w>>2)&7u)-1u);vec3 palette=color.rgb;color=texture(uAux4,vec3(p/512.0,layer));if((tex.w&32u)!=0u)color.rgb=hdWheelUpgrade(color.rgb,palette);}"
+                                   "if(color.a==0.0)discard;if(pass==7u){if(!glass||color.a>=0.999)discard;}else if(glass&&color.a<0.999)discard;"
+                                   "if(pass==6u){outColor=vec4(0.0);return;}"
+                                   "outColor=vec4(clamp(color.rgb*tint*(255.0/128.0),0.0,1.0),pass==7u?color.a:uParams[0].y);}\n";
 
 static bool hd_frontend_resources(void)
 {
@@ -796,13 +816,14 @@ static bool hd_frontend_resources(void)
         menuUploadSampling = hd_texture_filtering_enabled;
     }
     for (sint32 mirror = 0; mirror < 2; ++mirror)
-        for (sint32 pass = 0; pass < 6; ++pass)
-            if (menuMaterials[mirror][pass] == 0)
+        for (sint32 depthTest = 0; depthTest < 2; ++depthTest)
+        for (sint32 pass = 0; pass < (depthTest ? MENU_CAR_PASS_COUNT : MENU_CAR_DEPTH_PASS); ++pass)
+            if (menuMaterials[mirror][depthTest][pass] == 0)
             {
                 VID_MATERIAL *material = vid_mat_create();
                 if (material == 0)
                     return false;
-                menuMaterials[mirror][pass] = material;
+                menuMaterials[mirror][depthTest][pass] = material;
                 VID_MATERIAL_DATA *data = vid_mat_data(material);
                 data->texture = vram;
                 data->aux[0] = menuMetadata;
@@ -811,11 +832,11 @@ static bool hd_frontend_resources(void)
                 data->shader = menuShader;
                 data->params[0] = (float)pass;
                 data->params[1] = pass == 2 ? 0.5f : pass == 5 ? 0.25f : 1.0f;
-                data->blend = pass < 2 ? VID_BLEND_NONE : pass == 2 ? VID_BLEND_ALPHA : pass == 4 ? VID_BLEND_SUBTRACT : VID_BLEND_ADD;
+                data->blend = pass < 2 ? VID_BLEND_NONE : pass == 2 || pass >= MENU_CAR_DEPTH_PASS ? VID_BLEND_ALPHA : pass == 4 ? VID_BLEND_SUBTRACT : VID_BLEND_ADD;
                 data->filter = VID_FILTER_NEAREST;
                 data->cull = mirror == 0 ? 1 : 2;
-                data->depth_test = 1;
-                data->depth_write = 0;
+                data->depth_test = depthTest;
+                data->depth_write = pass == MENU_CAR_DEPTH_PASS;
                 vid_mat_commit(material);
             }
     return true;
@@ -902,6 +923,59 @@ static int hd_frontend_draw_compare(const void *left, const void *right)
     return a->first > b->first ? -1 : a->first < b->first ? 1 : 0;
 }
 
+static bool hd_frontend_car_draws(sint32 index, HdFrontendModel *model, uint32 count, sint32 pass, bool useInteriorDepth)
+{
+    const HdFrontendPass *source = menuRender + index;
+    bool success = true;
+    for (uint32 drawIndex = 0; drawIndex < count; ++drawIndex)
+    {
+        const HdFrontendDraw *draw = menuDraws + drawIndex;
+        const sint32 partIndex = draw->part;
+        const bool interiorDepthPart = partIndex == 0 || (partIndex >= 36 && partIndex <= 42);
+        if ((pass == MENU_CAR_MIRROR_LAYER) != draw->foregroundMirror)
+            continue;
+        if (pass == MENU_CAR_DEPTH_PASS && !interiorDepthPart)
+            continue;
+        if (pass == MENU_CAR_GLASS_PASS && !draw->hdGlass)
+            continue;
+
+        const bool depthTest = !useInteriorDepth || interiorDepthPart || pass != MENU_CAR_PAINT_LAYER;
+        HdFrontendGeometry *part = model->parts + partIndex;
+        float uniforms[12][4] = {0};
+        memcpy(uniforms, source->matrices[partIndex], sizeof(source->matrices[partIndex]));
+        uniforms[3][0] = 2;
+        uniforms[3][1] = source->x / 256 - 1;
+        uniforms[3][2] = 1 - source->y / 120;
+        uniforms[3][3] = (float)index;
+        for (sint32 channel = 0; channel < 3; ++channel)
+        {
+            uniforms[4][channel] = ((source->color >> (channel * 8)) & 255) / 255.0f;
+            uniforms[5][channel + 1] = ((source->environment[0] >> (channel * 8)) & 255) / 255.0f;
+            uniforms[9][channel] = ((source->environment[1] >> (channel * 8)) & 255) / 255.0f;
+        }
+        uniforms[4][3] = (float)source->envmap[partIndex];
+        memcpy(uniforms[6], source->normal, sizeof(source->normal));
+        memcpy(uniforms[10], menuMapping, sizeof(menuMapping));
+        uniforms[9][3] = 1024.0f / 240;
+        uniforms[11][0] = draw->hdGlass ? 1.0f : 0.0f;
+        for (sint32 effect = 0; effect < (pass < 0 ? 2 : 1); ++effect)
+        {
+            if (effect != 0 && ((source->envmap[partIndex] & 1) == 0 || hd_frontend_environment_enabled == 0))
+                continue;
+            uniforms[5][0] = (float)effect;
+            const sint32 first = pass < 0 ? 0 : pass;
+            const sint32 end = pass < 0 ? (draw->hdGlass && effect == 0 ? 1 : MENU_CAR_DEPTH_PASS) : first + 1;
+            for (sint32 blend = first; blend < end; ++blend)
+            {
+                vid_pass(menuMaterials[source->mirror[partIndex]][depthTest][blend]);
+                vid_uniforms(&uniforms[0][0], 12);
+                success = vid_submit(part->mesh, 0, draw->first, 3) != 0 && success;
+            }
+        }
+    }
+    return success;
+}
+
 static bool hd_frontend_car(sint32 index)
 {
     const HdFrontendPass *source = menuRender + index;
@@ -911,6 +985,9 @@ static bool hd_frontend_car(sint32 index)
         return true;
     bool success = true;
     HdFrontendModel *model = menuModels + source->player;
+    const bool bmwMainView = model->type == 1 && !source->reflected;
+    const bool useInteriorDepth = bmwMainView && (source->metadata[43][3] & 7) != 0;
+    bool hasHdGlass = false;
     uint32 capacity = 0;
     for (sint32 partIndex = 0; partIndex < 57; ++partIndex)
         if (source->visible[partIndex] != 0 && source->visible[partIndex] < 17)
@@ -955,7 +1032,13 @@ static bool hd_frontend_car(sint32 index)
                     depth = 65535;
                 sum += (uint32)floorf(depth);
             }
-            HdFrontendDraw draw = {first, partIndex, (sint32)((sum * 341) >> 12) + source->sortOffsets[partIndex]};
+            const VID_VERTEXHD &vertex = part->vertices[first];
+            const uint16 texture = vertex.tex[0];
+            const bool hdGlass = useInteriorDepth && (partIndex == 0 || partIndex == 41 || partIndex == 42)
+                && (texture == 4 || texture == 13) && (vertex.tex[1] & 1) != 0 && (source->metadata[texture][3] & 7) != 0;
+            hasHdGlass = hasHdGlass || hdGlass;
+            const bool foregroundMirror = useInteriorDepth && (partIndex == 43 || partIndex == 44);
+            HdFrontendDraw draw = {first, partIndex, (sint32)((sum * 341) >> 12) + source->sortOffsets[partIndex], hdGlass, foregroundMirror};
             menuDraws[count++] = draw;
         }
         ++hd_frontend_parts;
@@ -963,39 +1046,22 @@ static bool hd_frontend_car(sint32 index)
     }
     if (count > 1)
         qsortPSX(menuDraws, count, sizeof(*menuDraws), hd_frontend_draw_compare);
-    for (uint32 drawIndex = 0; drawIndex < count; ++drawIndex)
+    if (useInteriorDepth)
     {
-        const HdFrontendDraw *draw = menuDraws + drawIndex;
-        sint32 partIndex = draw->part;
-        HdFrontendGeometry *part = model->parts + partIndex;
-        float uniforms[11][4] = {0};
-        memcpy(uniforms, source->matrices[partIndex], sizeof(source->matrices[partIndex]));
-        uniforms[3][0] = 2;
-        uniforms[3][1] = source->x / 256 - 1;
-        uniforms[3][2] = 1 - source->y / 120;
-        uniforms[3][3] = (float)index;
-        for (sint32 channel = 0; channel < 3; ++channel)
-        {
-            uniforms[4][channel] = ((source->color >> (channel * 8)) & 255) / 255.0f;
-            uniforms[5][channel + 1] = ((source->environment[0] >> (channel * 8)) & 255) / 255.0f;
-            uniforms[9][channel] = ((source->environment[1] >> (channel * 8)) & 255) / 255.0f;
-        }
-        uniforms[4][3] = (float)source->envmap[partIndex];
-        memcpy(uniforms[6], source->normal, sizeof(source->normal));
-        memcpy(uniforms[10], menuMapping, sizeof(menuMapping));
-        uniforms[9][3] = 1024.0f / 240;
-        for (sint32 effect = 0; effect < 2; ++effect)
-        {
-            if (effect != 0 && ((source->envmap[partIndex] & 1) == 0 || hd_frontend_environment_enabled == 0))
-                continue;
-            uniforms[5][0] = (float)effect;
-            for (sint32 blend = 0; blend < 6; ++blend)
-            {
-                vid_pass(menuMaterials[source->mirror[partIndex]][blend]);
-                vid_uniforms(&uniforms[0][0], 11);
-                success = vid_submit(part->mesh, 0, draw->first, 3) != 0 && success;
-            }
-        }
+        // Establish depth before painting the cabin and body, so a farther
+        // triangle cannot overwrite visible texels of the steering wheel.
+        if (!vid_clear_depth())
+            return false;
+        success = hd_frontend_car_draws(index, model, count, MENU_CAR_DEPTH_PASS, true) && success;
+    }
+    success = hd_frontend_car_draws(index, model, count, MENU_CAR_PAINT_LAYER, useInteriorDepth) && success;
+    if (hasHdGlass)
+        success = hd_frontend_car_draws(index, model, count, MENU_CAR_GLASS_PASS, true) && success;
+    if (useInteriorDepth)
+    {
+        // Glass does not write depth, so the mirrors still test against the opaque car.
+        success = hd_frontend_car_draws(index, model, count, MENU_CAR_MIRROR_LAYER, true) && success;
+        success = vid_clear_depth() != 0 && success;
     }
     success = hd_frontend_halos(index) && success;
     return success;
@@ -1146,10 +1212,11 @@ void hd_frontend_release(void)
     for (sint32 player = 0; player < 2; ++player)
         hd_frontend_free_model(menuModels + player);
     for (sint32 mirror = 0; mirror < 2; ++mirror)
-        for (sint32 pass = 0; pass < 6; ++pass)
+        for (sint32 depthTest = 0; depthTest < 2; ++depthTest)
+        for (sint32 pass = 0; pass < MENU_CAR_PASS_COUNT; ++pass)
         {
-            vid_mat_free(menuMaterials[mirror][pass]);
-            menuMaterials[mirror][pass] = 0;
+            vid_mat_free(menuMaterials[mirror][depthTest][pass]);
+            menuMaterials[mirror][depthTest][pass] = 0;
         }
     vid_tex_free(menuMetadata);
     vid_tex_free(menuHighResTextures);

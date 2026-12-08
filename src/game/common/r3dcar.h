@@ -86,7 +86,7 @@ public:
     static void TurnHeadLightOff(Car::tObj *carObj, sint32 head);
     static void MATRIX3DT_Copy(sint32 *from, sint32 *to);
     static bool CompensateExteriorMirror(sint32 carType);
-    static sint32 PrepareRenderParts(Car::tObj *carObj, DRender::tView *Vi, sint32 detail, sint32 inside, matrixtdef *matrices, coorddef *positions, char *visible, bool fullDetail = false, const Transformer::zScene *scene = 0);
+    static sint32 PrepareRenderParts(Car::tObj *carObj, DRender::tView *Vi, sint32 detail, sint32 inside, matrixtdef *matrices, coorddef *positions, char *visible, bool fullDetail = false, const Transformer::zScene *scene = 0, matrixtdef *frontSteering = 0);
     static void InsertCarFacet(Car::tObj *carObj, DRender::tView *Vi);
     static void ReadInCarTextureMenu(Car::tObj *carObj, char *bigfile, sint32 reload, sint32 player, bool heapAllocated = false);
     static void InsertCarFacetMenu(Car::tObj *carObj, DRender::tView *Vi);

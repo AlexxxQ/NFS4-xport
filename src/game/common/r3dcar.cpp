@@ -1161,7 +1161,7 @@ bool R3DCar::CompensateExteriorMirror(sint32 carType)
     return InMenu == 0 && carType == 1 && GameSetup::gData.mirrorTrack != 0;
 }
 
-sint32 R3DCar::PrepareRenderParts(Car::tObj *carObj, DRender::tView *Vi, sint32 detail, sint32 inside, matrixtdef *matrices, coorddef *positions, char *visible, bool fullDetail, const Transformer::zScene *scene)
+sint32 R3DCar::PrepareRenderParts(Car::tObj *carObj, DRender::tView *Vi, sint32 detail, sint32 inside, matrixtdef *matrices, coorddef *positions, char *visible, bool fullDetail, const Transformer::zScene *scene, matrixtdef *frontSteering)
 {
     sint32 rideHeight = carObj->render.rideHeight;
     sint32 carType = carObj->render.currentCarType;
@@ -1250,6 +1250,11 @@ sint32 R3DCar::PrepareRenderParts(Car::tObj *carObj, DRender::tView *Vi, sint32 
     if (compensateExterior)
         steeringAngle = -steeringAngle;
     fixedxformy(&steerMat, ((uint32)steeringAngle << 5));
+    if (frontSteering != 0)
+    {
+        Math::fasttransmult(&steerMat, &carObj->N.orientMat, frontSteering);
+        Math::fasttransmult(frontSteering, exteriorViewRotation, frontSteering);
+    }
     for (sint32 i = 0; i < 57; ++i)
     {
         sint32 code = (sint8)ObjectInfo[i][detailIndex];
