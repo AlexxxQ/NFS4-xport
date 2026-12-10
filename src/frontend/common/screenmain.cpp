@@ -170,7 +170,8 @@ void tScreenMain::SetState(tScreenMainState state)
     FUNCTION_MARKER(0x80037158, "FRONT.BIN");
     if (state == fState)
         return;
-    StopMainMovie(*this);
+    if (state != kScreenMain_DynamicImage)
+        StopMainMovie(*this);
     uint32 movieTicks = ticks;
     bVideoAborted = true;
     fMovieTicks = movieTicks;
@@ -386,6 +387,7 @@ void tScreenMain::DrawBackground(void)
         {
             if (hVideo == 1)
             {
+                SetState(kScreenMain_DynamicImage);
                 bVideoAborted = false;
                 fMovieTicks = ticks;
             }
@@ -399,29 +401,32 @@ void tScreenMain::DrawBackground(void)
 #endif
         }
     }
-    else if (uint32(ticks) - fStartTicks > 640U && fState == kScreenMain_StaticImage)
+    else if (uint32(ticks) - fStartTicks > 640U && fState == kScreenMain_StaticImage && DoneLoadingBackground())
     {
-        PSX_RECT r = {512, 0, 80, 160};
-        ClearImage(&r, 0, 0, 0);
-        DrawSync(0);
         do
         {
             fCurrentMovie = (sint16)(randPSX() % 20);
         } while (fCurrentMovie == fPreviousMovie);
         fPreviousMovie = fCurrentMovie;
-        SetState(kScreenMain_DynamicImage);
         char moviename[80];
         sprintf(moviename, "%szzzVD%02d.dct", Paths_Paths[41], sint32(fCurrentMovie));
-        if (!StartMainMovie(*this, moviename))
+        if (StartMainMovie(*this, moviename))
         {
-#ifdef _DEBUG
-            fprintf(stderr, "menu movie %d: source open failed\n", sint32(fCurrentMovie));
-#endif
+            // The first decoded frame must be written to the page used by the tiles.
+            fFrame = 1;
+        }
+        else
+        {
+            // Some installations have still-image banks only. Use the same
+            // per-TV transition as menu navigation when a video cannot open.
+            SwapBackground(-1);
         }
     }
     if (fState == kScreenMain_DynamicImage && hVideo == 0)
         SetState(kScreenMain_StaticImage);
+    uint32 backgroundStart = hd_ui_image_start();
     DrawBackgroundImage(2, 28, fPermShapes.fShapes, 0);
+    hd_ui_main_background(backgroundStart, (uint8)frontEnd.language, fScreenFadeVal);
     DrawDropShadow();
     DrawVideoLines();
     uint32 deltaTicks = uint32(ticks) - fAnimTicks;
@@ -499,12 +504,21 @@ void tScreenMain::DrawBackground(void)
         tvConfigs[i].flags = tvTransitions[i].flags;
         tvConfigs[i].tint = tvTransitions[i].tint;
         tvStates[i] = tvTransitions[i].state;
+        fTVBackgrounds[i] = tvStates[i] == kScreenMain_DynamicImage ? -1 : (sint8)fCurrentBG[fCurrentSlot];
         TurnOnTV(tvConfigs[i]);
         tvConfigs[i].destBrightness = tvTransitions[i].bright;
         fNumTVsInTransition = (fNumTVsInTransition - 1);
     }
     for (sint16 i = 0; i < 16; ++i)
-        DrawTV(tvConfigs[i]);
+    {
+        tTVConfig &tv = tvConfigs[i];
+        const uint8 baseV = tv.v;
+        // Match the most recently uploaded movie buffer, including during the tile transition.
+        if (tvStates[i] == kScreenMain_DynamicImage && (fFrame & 1) != 0)
+            tv.v = (uint8)(baseV + 80);
+        DrawTV(tv, fTVBackgrounds[i]);
+        tv.v = baseV;
+    }
     for (sint16 x = 243; x < 483; x = (sint16)(x + 80))
         PSXDrawSquare(0x404040, x, 42, 2, 169);
     for (sint16 y = 84; y < 210; y = (sint16)(y + 42))
@@ -576,7 +590,10 @@ void tScreenMain::Initialize(void)
     fState = kScreenMain_Off;
     SetState(kScreenMain_StaticImage);
     for (sint16 i = 0; i < 16; ++i)
+    {
         tvStates[i] = kScreenMain_Off;
+        fTVBackgrounds[i] = -1;
+    }
     for (sint16 i = 0; i < 25; ++i)
     {
         sint32 random = randPSX();

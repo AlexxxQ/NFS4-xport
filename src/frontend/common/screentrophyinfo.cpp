@@ -2,6 +2,7 @@
 #include <string.h>
 #include "xport.h"
 #include "psx.h"
+#include "hd_ui.h"
 #include "eaclib/psx/globals.h"
 #include "frontend/common/fefades.h"
 #include "frontend/common/fetextrender.h"
@@ -116,6 +117,9 @@ void tScreenTrophyInfo::DrawBackground(void)
     drawFlags.custom_shapes = fSwapShapes.fShapes;
     sint32 frame = (tick / 12) % 32;
     ScaleShapeExtended(frame, 0x600, 70, -5, FadePartI, 0, &drawFlags);
+    const tTexture::ShapeInfo &banner = gCurrentShapes[0];
+    const sint32 bannerU = banner.depth > 0 ? (banner.shapex & 63) * 16 / banner.depth : -1;
+    const HdUiImage bannerImage(banner.tpage, bannerU, banner.shapey & 255, banner.width, banner.height);
     tDrawShapeExtended drawFlags2;
     drawFlags2.tint[0] = BannerCol;
     for (sint32 i = 1; i < 30; ++i)

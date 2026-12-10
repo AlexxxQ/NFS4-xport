@@ -8,6 +8,7 @@
 #include "hd_frontend.h"
 #include "hd_sampling.h"
 #include "hd_ui.h"
+#include "eaclib/psx/eaclib.h"
 #include "game/common/frame.h"
 #include "game/psx/draw.h"
 
@@ -119,10 +120,20 @@ static uint32 uiCapacity;
 static VID_RECT *uiViewports;
 static VID_MATERIAL *uiMaterials[6];
 static VID_SHADER *uiShader;
+static VID_SHADER *uiOverrideShader;
+static const uint8 uiCornerSlot = 6;
+static const uint8 uiTVStart = uiCornerSlot + 1;
+static const uint8 uiTVPictures = 31;
+static const uint8 uiImageSlots = uiTVStart + uiTVPictures;
+static const sint32 uiTVLeft = 163, uiTVTop = 42, uiTVWidth = 320, uiTVHeight = 168;
+static VID_TEXTURE *uiOverrideTextures[uiImageSlots];
+static VID_MATERIAL *uiOverrideMaterials[uiImageSlots];
+static bool uiOverrideChecked[uiImageSlots];
 static VID_MATERIAL *uiSurfaceMaterial;
 static VID_MATERIAL *uiCompositeMaterials[2];
 static sint32 uiPreparedWidth;
 static sint32 uiPreparedHeight;
+static bool uiPreparedBackdropFilter;
 uint32 hd_ui_frontend_models = 1;
 uint32 hd_ui_unknown_pages;
 uint32 hd_ui_enabled = 1;
@@ -302,6 +313,130 @@ void hd_ui_frontend_marker(uint32 token)
         command->clut = (uint16)token;
         command->vertices = 0;
     }
+}
+
+static const char uiOverrideFragment[] =
+    "void main(){vec4 color=texture(uTex,vUV);outColor=vec4(color.rgb*vColor.rgb,color.a);}";
+
+static void hd_ui_load_image(uint8 slot)
+{
+    uiOverrideChecked[slot] = true;
+    const bool corner = slot == uiCornerSlot;
+    const bool tv = slot >= uiTVStart;
+    char name[16];
+    if (tv)
+        sprintf(name, "zyvid%02d.htv", sint32(slot - uiTVStart));
+    else if (corner)
+        strcpy(name, "zperm030.hui");
+    else
+        sprintf(name, "zmain%d.hbg", sint32(slot));
+    FILE *file = 0;
+    if (!openfile(name, 1, &file))
+        return;
+    const sint32 size = getfilesize(file);
+    uint8 header[12];
+    VID_TEXTURE *texture = 0;
+    if (size >= 12 && fseek(file, 0, SEEK_SET) == 0 &&
+        xport_fread(header, 1, sizeof(header), file) == sizeof(header) &&
+        memcmp(header, tv ? "NFS4HTV1" : corner ? "NFS4HUI1" : "NFS4HBG1", 8) == 0)
+    {
+        uint32 width = header[8] | (header[9] << 8);
+        uint32 height = header[10] | (header[11] << 8);
+        bool validSize;
+        if (tv)
+        {
+            uint32 scale = width / uiTVWidth;
+            validSize = scale >= 2 && scale <= 4 && width == scale * uiTVWidth && height == scale * uiTVHeight;
+        }
+        else if (corner)
+            validSize = width > 12 && width <= 512 && width == height;
+        else
+            validSize = width >= 1024 && width <= 2048 && width == height * 2 && width % 512 == 0;
+        if (validSize && width * height * 4 == (uint32)(size - 12))
+        {
+            texture = vid_tex_create(width, height);
+            if (texture != 0)
+            {
+                uint32 bytes = width * height * 4;
+                if (xport_fread(vid_tex_data(texture), 1, bytes, file) == bytes)
+                {
+                    vid_tex_commit(texture);
+                    vid_tex_static(texture);
+                }
+                else
+                {
+                    vid_tex_free(texture);
+                    texture = 0;
+                }
+            }
+        }
+    }
+    closefile(file);
+    uiOverrideTextures[slot] = texture;
+}
+
+uint32 hd_ui_image_start(void)
+{
+    return uiBuild.count;
+}
+
+static void hd_ui_replace_image(uint32 first, uint8 slot, sint32 x, sint32 y,
+                                sint32 width, sint32 height, uint32 color)
+{
+    if (!uiActive || !uiBuild.frontend || !FramePresentation::WantsHd())
+        return;
+    if (!uiOverrideChecked[slot])
+        hd_ui_load_image(slot);
+    if (uiOverrideTextures[slot] == 0)
+        return;
+    // The original PSX ordering table still contains the stock artwork.
+    // Replace only its commands in the HD renderer's capture.
+    uiBuild.count = first;
+    HdUiCommand *command = hd_ui_append(4);
+    if (command == 0)
+        return;
+    command->clut = slot;
+    for (sint32 i = 0; i < 4; ++i)
+    {
+        const float u = (float)(i & 1), v = (float)(i >> 1);
+        command->x[i] = x + u * width;
+        command->y[i] = y + v * height;
+        command->u[i] = slot >= uiTVStart ? (command->x[i] - uiTVLeft) / uiTVWidth : u;
+        command->v[i] = slot >= uiTVStart ? (command->y[i] - uiTVTop) / uiTVHeight : v;
+        command->color[i] = color;
+    }
+}
+
+static uint32 hd_ui_image_fade(sint32 fade)
+{
+    sint32 brightness = (128 - fade) * 2;
+    uint32 shade = brightness <= 0 ? 0 : brightness >= 255 ? 255 : brightness;
+    return shade * 0x010101;
+}
+
+void hd_ui_main_background(uint32 first, uint8 language, sint32 fade)
+{
+    if (language < uiCornerSlot)
+        hd_ui_replace_image(first, language, 0, 0, 512, 256, hd_ui_image_fade(fade));
+}
+
+void hd_ui_menu_corner(uint32 first, sint32 x, sint32 y, sint32 width, sint32 height, sint32 fade)
+{
+    hd_ui_replace_image(first, uiCornerSlot, x, y, width, height, hd_ui_image_fade(fade));
+}
+
+void hd_ui_tv_tile(uint32 first, sint32 picture, sint32 x, sint32 y, sint32 width, sint32 height, uint32 tint)
+{
+    if (picture < 0 || picture >= uiTVPictures || x < uiTVLeft || y < uiTVTop ||
+        width <= 0 || height <= 0 || x + width > uiTVLeft + uiTVWidth || y + height > uiTVTop + uiTVHeight)
+        return;
+    uint32 color = 0;
+    for (uint32 shift = 0; shift < 24; shift += 8)
+    {
+        uint32 component = ((tint >> shift) & 255) * 2;
+        color |= (component > 255 ? 255 : component) << shift;
+    }
+    hd_ui_replace_image(first, (uint8)(uiTVStart + picture), x, y, width, height, color);
 }
 
 void hd_ui_page(uint16 page)
@@ -1035,16 +1170,43 @@ static const char uiVertex[] = "layout(location=0)in vec4 aPos;layout(location=1
 
 static const char uiFragment[] = "flat in float vUiAlpha;flat in uvec4 vUiTex;flat in ivec4 vRegion;layout(location=1)out vec4 outSurface;\n" VID_PSX_SAMPLING_GLSL HD_VRAM_WORD_GLSL HD_PSX_COLOR_GLSL HD_PSX_PREMULTIPLIED_GLSL "void main(){bool maskOnly=uParams[0].z>0.5;bool composite=uParams[0].w>0.5;outSurface=vec4(0.0,0.0,0.0,1.0);"
                                  "if((vUiTex.w&1u)!=0u){outColor=composite?hdPsxPremultiplied(vColor.rgb,(vUiTex.x>>5)&3u,vUiAlpha<0.75):vec4(vColor.rgb,maskOnly?0.0:uParams[0].y);return;}"
-                                 "uint word=vidPsxDecode(vUiTex.x,vUiTex.y,ivec2(floor(vUV)));"
-                                 "vec4 color=hdPsxColor(vUV,vUiTex.x,vUiTex.y,vRegion,composite?(vUiAlpha<0.75?((word&32768u)!=0u?2u:1u):0u):uint(uParams[0].x),word);if(color.a==0.0)discard;"
+                                 "ivec2 pixel=ivec2(floor(vUV));bool bounded=all(greaterThan(vRegion.zw,ivec2(0)));"
+                                 "if(bounded)pixel=clamp(pixel,vRegion.xy,vRegion.xy+vRegion.zw-1);"
+                                 "uint word=vidPsxDecode(vUiTex.x,vUiTex.y,pixel);"
+                                 "uint stp=composite?(vUiAlpha<0.75?((word&32768u)!=0u?2u:1u):0u):uint(uParams[0].x);"
+                                 "vec4 color=(vUiTex.w&512u)!=0u?hdPsxColor(vUV,vUiTex.x,vUiTex.y,vRegion,stp,word):vidPsxColor(word,stp,false);if(color.a==0.0)discard;"
                                  "outSurface.r=(word&32768u)!=0u?1.0:0.0;vec3 rgb=(vUiTex.z&1u)!=0u?color.rgb:color.rgb*vColor.rgb*(255.0/128.0);"
                                  "outColor=composite?hdPsxPremultiplied(clamp(rgb,0.0,1.0),(vUiTex.x>>5)&3u,vUiAlpha<0.75&&(word&32768u)!=0u):vec4(clamp(rgb,0.0,1.0),maskOnly?0.0:uParams[0].y);}";
+
+static bool hd_ui_override_material(uint16 language)
+{
+    if (uiOverrideMaterials[language] != 0)
+        return true;
+    if (uiOverrideShader == 0)
+        uiOverrideShader = vid_shader_create(uiVertex, uiOverrideFragment);
+    if (uiOverrideShader == 0)
+        return false;
+    VID_MATERIAL *material = vid_mat_create();
+    if (material == 0)
+        return false;
+    VID_MATERIAL_DATA *parameters = vid_mat_data(material);
+    parameters->texture = uiOverrideTextures[language];
+    parameters->shader = uiOverrideShader;
+    parameters->blend = VID_BLEND_ALPHA;
+    parameters->filter = VID_FILTER_LINEAR;
+    parameters->depth_test = parameters->depth_write = 0;
+    vid_mat_commit(material);
+    uiOverrideMaterials[language] = material;
+    return true;
+}
 
 bool hd_ui_prepare(sint32 width, sint32 height, float phase)
 {
     if (!uiComplete.valid || width <= 0 || height <= 0)
         return false;
-    bool layoutChanged = uiPreparedWidth != width || uiPreparedHeight != height;
+    const bool backdropFilter = (hd_texture_filtering_enabled & HD_FILTER_BACKDROP) != 0;
+    const bool layoutChanged = uiPreparedWidth != width || uiPreparedHeight != height || uiPreparedBackdropFilter != backdropFilter;
+    uiPreparedBackdropFilter = backdropFilter;
     uiPreparedWidth = width;
     uiPreparedHeight = height;
     if (uiComplete.count == 0)
@@ -1135,6 +1297,8 @@ bool hd_ui_prepare(sint32 width, sint32 height, float phase)
     {
         const HdUiCommand *command = uiComplete.commands + i;
         HdUiCommand interpolated;
+        if (command->kind == 4 && !hd_ui_override_material(command->clut))
+            return false;
         if (command->tachPart != 0 && command->tachPlayer < 2 && uiComplete.tach[command->tachPlayer].valid)
         {
             interpolated = *command;
@@ -1155,6 +1319,8 @@ bool hd_ui_prepare(sint32 width, sint32 height, float phase)
         cached->command = *command;
         cached->viewport = *viewport;
         cached->valid = true;
+        const bool squareCorner = command->kind == 4 && command->clut == uiCornerSlot;
+        const float cornerHeight = (command->y[2] - command->y[0]) * canvas->scaleY;
         VID_VERTEX2D updated[4];
         for (sint32 vertex = 0; vertex < 4; ++vertex)
         {
@@ -1163,7 +1329,11 @@ bool hd_ui_prepare(sint32 width, sint32 height, float phase)
             memset(out, 0, sizeof(*out));
             if (viewport->w > 0 && viewport->h > 0)
             {
-                out->pos[0] = (canvas->x + command->x[corner] * canvas->scaleX - viewport->x) * 2 / viewport->w - 1;
+                // The PS1 canvas has non-square pixels. Keep the HD cap square
+                // in output pixels, anchored to the edge of the button fill.
+                const float x = squareCorner ? command->x[0] * canvas->scaleX + command->u[corner] * cornerHeight
+                                             : command->x[corner] * canvas->scaleX;
+                out->pos[0] = (canvas->x + x - viewport->x) * 2 / viewport->w - 1;
                 out->pos[1] = 1 - (canvas->y + command->y[corner] * canvas->scaleY - viewport->y) * 2 / viewport->h;
             }
             out->pos[3] = 1;
@@ -1178,10 +1348,13 @@ bool hd_ui_prepare(sint32 width, sint32 height, float phase)
             out->tex[1] = command->clut;
             out->tex[2] = command->raw;
             out->tex[3] = !command->textured;
-            if (command->textured && (hd_texture_filtering_enabled & HD_FILTER_BACKDROP) != 0 && (command->page & 0x19f) == command->imagePage)
+            if (command->textured && command->image.width != 0 && (command->page & 0x19f) == command->imagePage)
             {
                 out->tex[2] |= command->image.x << 1;
                 out->tex[3] |= command->image.y << 1;
+                // Bits 1-8 store V, and bit 9 keeps filtering independent of the bounds.
+                if (backdropFilter)
+                    out->tex[3] |= 1u << 9;
                 out->rect[0] = command->image.width;
                 out->rect[1] = command->image.height;
             }
@@ -1212,6 +1385,14 @@ bool hd_ui_render(bool surface)
         if ((hd_ui_view_mask & (1 << command->view)) == 0 || uiViewports[i].w <= 0 || uiViewports[i].h <= 0)
             continue;
         vid_viewport(uiViewports[i]);
+        if (command->kind == 4)
+        {
+            vid_pass(uiOverrideMaterials[command->clut]);
+            success = vid_submit(uiMesh, uiIndices, i * 6, 6) != 0 && success;
+            ++hd_ui_draws;
+            ++hd_ui_draws_by_view[command->view];
+            continue;
+        }
         if (command->kind == 3)
         {
             if (hd_ui_frontend_models != 0)
@@ -1236,7 +1417,8 @@ bool hd_ui_render(bool surface)
             while (last + 1 < uiComplete.count)
             {
                 const HdUiCommand *next = uiComplete.commands + last + 1;
-                if (next->kind == 3 || next->vertices == 0 || (hd_ui_view_mask & (1 << next->view)) == 0 || uiViewports[last + 1].w <= 0 || uiViewports[last + 1].h <= 0 || (next->semi && ((next->page >> 5) & 3) == 2) || memcmp(uiViewports + i, uiViewports + last + 1, sizeof(VID_RECT)) != 0)
+                // Only ordinary PSX primitives share the composite material.
+                if (next->kind != 0 || next->vertices == 0 || (hd_ui_view_mask & (1 << next->view)) == 0 || uiViewports[last + 1].w <= 0 || uiViewports[last + 1].h <= 0 || (next->semi && ((next->page >> 5) & 3) == 2) || memcmp(uiViewports + i, uiViewports + last + 1, sizeof(VID_RECT)) != 0)
                     break;
                 ++last;
                 views |= 1 << next->view;
@@ -1374,6 +1556,16 @@ void hd_ui_release(void)
         uiCompositeMaterials[surface] = 0;
     }
     uiSurfaceMaterial = 0;
+    for (sint32 i = 0; i < uiImageSlots; ++i)
+    {
+        vid_mat_free(uiOverrideMaterials[i]);
+        vid_tex_free(uiOverrideTextures[i]);
+        uiOverrideMaterials[i] = 0;
+        uiOverrideTextures[i] = 0;
+        uiOverrideChecked[i] = false;
+    }
+    vid_shader_free(uiOverrideShader);
+    uiOverrideShader = 0;
     vid_shader_free(uiShader);
     uiShader = 0;
 }

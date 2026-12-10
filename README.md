@@ -36,3 +36,18 @@ opens the game menu with the NVIDIA OpenGL driver. The game was not advanced int
 a race, so the world and track shader compile path and the distant-texture result
 remain unverified. In-game image and frame pacing checks are still required.
 
+
+
+## Frontend movies
+
+To restore the Game Setup, track selection, Tournament and Special Events
+movies on Windows, extract the original `ZZZZVD*.DCT`, `ZZZZTR??.DCT` and
+`ZZZZTRN.DCT` files from your PS1 disc into one directory. Then run this from
+the repository root with Python 3.
+
+```sh
+python scripts/prepare_frontend_movies.py /path/to/extracted/files bin/VIDEO/native
+```
+
+The script wraps the original compressed video frames for the native player.
+The game assets come from your disc.

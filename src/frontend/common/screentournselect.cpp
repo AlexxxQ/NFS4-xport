@@ -191,31 +191,6 @@ void tScreenTournSelect::DrawBackground(void)
         fTVTicks = tick;
     }
     DrawVideoWall();
-    sint32 moviePageFrame = fFrame;
-    sint16 shapeY = (moviePageFrame & 1) == 0 ? 80 : 0;
-    uint32 movieRGB = 0x2C1E1E;
-    for (sint16 i = 0; i < 2; ++i)
-    {
-        for (sint16 j = 0; j < 4; ++j)
-        {
-            tTVConfig &tv = tvConfigs[i * 4 + j];
-            tv.x = (sint16)(j * 80 + 165);
-            tv.w = 80;
-            tv.h = 48;
-            tv.uw = 20;
-            tv.y = (sint16)(i * 48 + 41);
-            tv.u = (uint8)(j * 20);
-            tv.v = (uint8)(i * 40);
-            tv.vh = 40;
-            tv.tpage = GetTPage(2, 0, 512, shapeY);
-            tv.state = tv_StateOn;
-            tv.clut = 0;
-            tv.flags = 0x22;
-            tv.tint = movieRGB;
-            tv.destBrightness = 128;
-            tv.transition = 128;
-        }
-    }
     if (hVideo == 0)
     {
         fCurrentMovie = 0;
@@ -230,7 +205,7 @@ void tScreenTournSelect::DrawBackground(void)
     }
     else
     {
-        sint32 result = UploadFrontMovieFrame(hVideo, moviePageFrame);
+        sint32 result = UploadFrontMovieFrame(hVideo, fFrame);
         if (result == 1)
         {
             hVideo = 2;
@@ -241,6 +216,31 @@ void tScreenTournSelect::DrawBackground(void)
 #ifdef _DEBUG
             fprintf(stderr, "tournament movie: frame delivery failed\n");
 #endif
+        }
+    }
+    // Select the latest 80-row frame through V, within the same VRAM texture page.
+    const uint8 movieV = fFrame != 0 && (fFrame & 1) == 0 ? 80 : 0;
+    uint32 movieRGB = 0x2C1E1E;
+    for (sint16 i = 0; i < 2; ++i)
+    {
+        for (sint16 j = 0; j < 4; ++j)
+        {
+            tTVConfig &tv = tvConfigs[i * 4 + j];
+            tv.x = (sint16)(j * 80 + 165);
+            tv.w = 80;
+            tv.h = 48;
+            tv.uw = 20;
+            tv.y = (sint16)(i * 48 + 41);
+            tv.u = (uint8)(j * 20);
+            tv.v = (uint8)(movieV + i * 40);
+            tv.vh = 40;
+            tv.tpage = GetTPage(2, 0, 512, 0);
+            tv.state = tv_StateOn;
+            tv.clut = 0;
+            tv.flags = 0x22;
+            tv.tint = movieRGB;
+            tv.destBrightness = 128;
+            tv.transition = 128;
         }
     }
     for (sint16 i = 0; i < 8; ++i)

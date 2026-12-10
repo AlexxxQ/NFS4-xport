@@ -68,6 +68,7 @@ public:
     sint32 fCurrentSlot;
     sint32 fCurrentBG[2];
     sint32 fNumTVsInTransition;
+    sint8 fTVBackgrounds[16];
 };
 
 extern tScreenMain *screenMain;

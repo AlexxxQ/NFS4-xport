@@ -8,8 +8,10 @@
 #include "hd_frontend.h"
 #include "hd_sampling.h"
 #include "hd_ui.h"
+#include "eaclib/psx/eaclib.h"
 #include "game/common/carobj.h"
 #include "game/common/frame.h"
+#include "game/common/paths.h"
 #include "game/common/r3dcar.h"
 #include "game/common/transformer_obj.h"
 #include "game/psx/cario.h"
@@ -141,6 +143,9 @@ static VID_TEXTURE *menuHighResTextures;
 static const uint8 *menuHighResSource[4][6];
 static VID_MATERIAL *menuMaterials[2][2][MENU_CAR_PASS_COUNT];
 static VID_SHADER *backdropShader;
+static VID_TEXTURE *backdropShadowTexture;
+static VID_MATERIAL *backdropShadowMaterial;
+static bool backdropShadowAttempted;
 static VID_MATERIAL *backdropMaterials[6];
 static float menuMapping[4] = {1, 1, 0, 0};
 static uint32 menuDrawnPlayers;
@@ -568,12 +573,54 @@ static const char backdropVertex[] = "layout(location=0)in vec4 aPos;layout(loca
                                      "out vec2 vUV;out vec4 vColor;out float vDepth;out vec2 vFog;flat out uvec4 vBackdropTex;flat out ivec4 vBackdropRegion;\n"
                                      "void main(){vec4 p=vec4(aPos.xyz,1.0);vec3 c=vec3(dot(uDraw[0],p),dot(uDraw[1],p),dot(uDraw[2],p));"
                                      "vColor=vec4(uDraw[4].rgb*aPos.w,1.0);vBackdropTex=uvec4(uDraw[5]);vBackdropRegion=ivec4(uDraw[9]);"
-                                     "vUV=mix(mix(uDraw[6].xy,uDraw[6].zw,aUV.x),mix(uDraw[7].xy,uDraw[7].zw,aUV.x),aUV.y)+vec2(0.5);"
+                                     "vUV=vBackdropTex.z==2u?aUV:mix(mix(uDraw[6].xy,uDraw[6].zw,aUV.x),mix(uDraw[7].xy,uDraw[7].zw,aUV.x),aUV.y)+vec2(0.5);"
                                      "vDepth=c.z;vFog=vec2(0.0);gl_Position=vec4(c.x*2.0+c.z*uDraw[3].x,c.z*uDraw[3].y-c.y*(1024.0/240.0),1.0000305*c.z-2.0000305,c.z);gl_Position.xy=gl_Position.xy*uDraw[8].xy+gl_Position.w*uDraw[8].zw;}\n";
 
 static const char backdropFragment[] = "flat in uvec4 vBackdropTex;flat in ivec4 vBackdropRegion;\n" VID_PSX_SAMPLING_GLSL HD_VRAM_WORD_GLSL HD_PSX_COLOR_GLSL "void main(){if(vBackdropTex.z==0u){outColor=vec4(vColor.rgb,uParams[0].y);return;}"
+                                       "if(vBackdropTex.z==2u){outColor=vec4(0.0,0.0,0.0,texture(uTex,vUV).r);return;}"
                                        "uint word=vidPsxDecode(vBackdropTex.y,vBackdropTex.x,ivec2(floor(vUV)));vec4 color=hdPsxColor(vUV,vBackdropTex.y,vBackdropTex.x,vBackdropRegion,uint(uParams[0].x),word);"
                                        "if(color.a==0.0)discard;outColor=vec4(clamp(color.rgb*vColor.rgb*(255.0/128.0),0.0,1.0),uParams[0].y);}\n";
+
+static VID_TEXTURE *hd_frontend_load_shadow(void)
+{
+    if (Paths_Paths[25] == 0)
+        return 0;
+    char name[255];
+    sprintf(name, "%sshow.psh", Paths_Paths[25]);
+    const sint32 size = filesize(name);
+    if (size < 28 || size > 2 * 1024 * 1024)
+        return 0;
+    uint8 *data = (uint8 *)malloc(size);
+    if (data == 0)
+        return 0;
+
+    VID_TEXTURE *texture = 0;
+    if (loadfileatadr(name, data) != 0 && memcmp(data, "SHPP", 4) == 0)
+    {
+        // The PSH length covers the original texture page. The optional
+        // trailer contains a top-down, 8-bit showroom shadow opacity mask.
+        uint32 stockSize;
+        memcpy(&stockSize, data + 4, sizeof(stockSize));
+        if (stockSize >= 16 && stockSize <= (uint32)size - 12 && memcmp(data + stockSize, "NFS4SHD1", 8) == 0)
+        {
+            uint16 width, height;
+            memcpy(&width, data + stockSize + 8, sizeof(width));
+            memcpy(&height, data + stockSize + 10, sizeof(height));
+            if (width > 0 && width <= 1024 && height > 0 && height <= 1024
+                && (uint32)width * height == (uint32)size - stockSize - 12)
+            {
+                texture = vid_tex_create_fmt(width, height, VID_R8);
+                if (texture != 0)
+                {
+                    memcpy(vid_tex_data(texture), data + stockSize + 12, (uint32)width * height);
+                    vid_tex_commit(texture);
+                }
+            }
+        }
+    }
+    free(data);
+    return texture;
+}
 
 static bool hd_frontend_backdrop_resources(void)
 {
@@ -598,6 +645,24 @@ static bool hd_frontend_backdrop_resources(void)
             data->filter = VID_FILTER_NEAREST;
             vid_mat_commit(material);
         }
+    if (!backdropShadowAttempted)
+    {
+        backdropShadowAttempted = true;
+        backdropShadowTexture = hd_frontend_load_shadow();
+        if (backdropShadowTexture != 0)
+        {
+            backdropShadowMaterial = vid_mat_create();
+            if (backdropShadowMaterial != 0)
+            {
+                VID_MATERIAL_DATA *data = vid_mat_data(backdropShadowMaterial);
+                data->texture = backdropShadowTexture;
+                data->shader = backdropShader;
+                data->blend = VID_BLEND_ALPHA;
+                data->filter = VID_FILTER_LINEAR;
+                vid_mat_commit(backdropShadowMaterial);
+            }
+        }
+    }
     return true;
 }
 
@@ -686,6 +751,13 @@ static bool hd_frontend_backdrop_submit(sint32 slot, sint32 kind, uint32 first, 
         uniforms[9][3] = (float)region.height;
     }
     memcpy(uniforms[8], menuMapping, sizeof(menuMapping));
+    if (kind == 0 && backdropShadowMaterial != 0)
+    {
+        uniforms[5][2] = 2;
+        vid_uniforms(&uniforms[0][0], 10);
+        vid_pass(backdropShadowMaterial);
+        return vid_submit(mesh, 0, first, count) != 0;
+    }
     vid_uniforms(&uniforms[0][0], 10);
     vid_pass(backdropMaterials[map != 0 ? 1 : 3]);
     bool success = vid_submit(mesh, 0, first, count) != 0;
@@ -1236,6 +1308,11 @@ void hd_frontend_release(void)
         vid_mat_free(backdropMaterials[pass]);
         backdropMaterials[pass] = 0;
     }
+    vid_mat_free(backdropShadowMaterial);
+    vid_tex_free(backdropShadowTexture);
+    backdropShadowMaterial = 0;
+    backdropShadowTexture = 0;
+    backdropShadowAttempted = false;
     vid_shader_free(backdropShader);
     backdropShader = 0;
     for (sint32 i = 0; i < 4; ++i)

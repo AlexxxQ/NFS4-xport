@@ -494,10 +494,14 @@ void DrawShapeExtended(sint32 index, sint32 flags, sint32 x, sint32 y, sint32 fa
     tTexture::ShapeInfo *tShp = shapes + index;
     sint32 color[4];
     AdjustShapeDrawing(tShp, x, y, flags, bright, color, extra);
+    const bool menuCorner = index == 30 && flags == 8;
+    const uint32 imageStart = menuCorner ? hd_ui_image_start() : 0;
     if ((flags & 0xc0) == 0)
         DrawFlatShape(tShp, flags, x, y, color, abr);
     else
         DrawGouraudShape(tShp, flags, x, y, color, abr);
+    if (menuCorner)
+        hd_ui_menu_corner(imageStart, x, y, tShp->width, tShp->height, fade);
 }
 
 static void ScaleGouraudShape(tTexture::ShapeInfo *shp, sint32 flags, sint32 x, sint32 y, sint32 scalex, sint32 scaley, sint32 *color, sint32 abr)

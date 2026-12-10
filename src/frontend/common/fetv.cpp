@@ -112,7 +112,7 @@ static uint32 TVScaledTint(uint32 tint, sint32 scale)
     return (blue << 16) | (green << 8) | red;
 }
 
-void DrawTV(tTVConfig &tv)
+void DrawTV(tTVConfig &tv, sint32 picture)
 {
     FUNCTION_MARKER(0x8002234C, "FRONT.BIN");
     sint32 noiseIndex = randPSX() & 3;
@@ -265,7 +265,10 @@ void DrawTV(tTVConfig &tv)
         texture->p[3].uv.v = (uint8)(tv.v + tv.vh);
         texture->p[1].attr = tv.tpage;
         texture->p[0].attr = tv.clut;
+        const uint32 imageStart = picture >= 0 ? hd_ui_image_start() : 0;
         hd_ui_ft4(texture);
+        if (picture >= 0)
+            hd_ui_tv_tile(imageStart, picture, videoX, videoY, videoWidth, videoHeight, tint);
         if ((tv.flags & 4) != 0)
         {
             uint16 axis = tv.flip_axis;
