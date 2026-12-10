@@ -7,8 +7,6 @@
 #include "frontend/common/fefades.h"
 #include "frontend/common/fetextrender.h"
 #include "frontend/common/fetools.h"
-#include "frontend/psx/mmeffect.h"
-#include "frontend/psx/psxfront.h"
 #include "game/common/textsys.h"
 #include "game/psx/font.h"
 #include "game/psx/textpix.h"
@@ -255,14 +253,16 @@ void FETextRender::Title(sint16 index)
     char upstr[80];
     strcpy(upstr, TextSys::Word(index));
     s_lower(upstr);
-    FullText(upstr, 48, (sint16)(offset | 16), textType_Title, textState_Selected, 0);
-    PSX_RECT r;
-    r.x = 43;
-    r.y = (sint16)(offset + 18);
-    r.w = (sint16)(textpixels(upstr) + 10U);
-    r.h = 12;
-    PSXDrawTransSquare(0, r.x, r.y, r.w, 12, 2);
-    FeDraw_SetABRMode(0);
+    const sint16 x = 48;
+    const sint16 y = (sint16)(offset | 16);
+    const sint32 color = kRGBVals[(uint8)textDefinitions[textType_Title][textState_Selected + 3]];
+    FullTextRGB(upstr, x, y, color, textDefinitions[textType_Title][0], 0);
+    // The ordering table draws the last submitted glyphs first.
+    Font::TextColor(1);
+    Font::TextTint(0);
+    Font::TextXY(upstr, x - 2, y + 2);
+    Font::TextColor(gSemiTransText != 0 ? 15 : 1);
+    Font::TextTint(color);
 }
 
 void FETextRender::SetABR(sint32 abr, bool trans)

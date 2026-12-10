@@ -29,8 +29,7 @@ void tScreenAudio::PlaySound(void)
         AudioMus::PlaySong(songlist->song[fSelectedSong].filename);
         fPrevSelectedSong = fSelectedSong;
     }
-    AudioMus::Volume(((uint8)frontEnd.musicVolume * 35) >> 6);
-    gMasterFENarrationLevel = (uint8)frontEnd.narrationVolume;
+    FeAudio::ApplyVolumes();
     if ((uint8)frontEnd.audioMode != (uint8)prevAudioMode)
     {
         gStereoMode = 1;
@@ -231,14 +230,7 @@ void tScreenAudio::Cleanup(void)
         SNDstop(audioTestHandle);
         audioTest = 0;
     }
-    AudioMus::Volume(((uint8)frontEnd.musicVolume * 35) >> 6);
-    gMasterMusicLevel = (uint8)frontEnd.musicVolume;
-    sint32 volume = (gMasterMusicLevel * 35) >> 6;
-    gMasterSFXLevel = (uint8)frontEnd.sfxVolume;
-    gMasterFENarrationLevel = (uint8)frontEnd.narrationVolume;
-    gMasterEngineLevel = (uint8)frontEnd.engineVolume;
-    gMasterAmbientLevel = (uint8)frontEnd.ambientVolume;
-    AudioMus::Volume(volume);
+    FeAudio::ApplyVolumes();
     tScreen::Cleanup();
     while (ginfo.areLoading != 0 || ginfo.soundIsPlaying != 0)
         FeAudio::systemtask(0);

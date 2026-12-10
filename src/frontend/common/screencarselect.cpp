@@ -117,7 +117,7 @@ static sint16 tvOrder[10] = {2, 7, 4, 8, 1, 6, 0, 9, 3, 5};
 static sint16 tvSplitOrder[5] = {2, 1, 3, 0, 4};
 
 static PSX_RECT gOverlayPositions[7][2] = {
-    {{290, 256, 200, 12}, {290, 200, 200, 12}}, {{213, 256, 288, 41}, {213, 185, 288, 41}}, {{213, 256, 288, 41}, {213, 185, 288, 41}}, {{213, 256, 288, 41}, {213, 185, 288, 41}}, {{325, 5, 162, 24}, {325, 29, 162, 24}}, {{495, 21, 3, 3}, {213, 21, 285, 105}}, {{-120, 136, 130, 77}, {0, 136, 130, 77}},
+    {{290, 256, 200, 12}, {290, 200, 200, 12}}, {{213, 256, 288, 41}, {213, 185, 288, 41}}, {{213, 256, 288, 41}, {213, 185, 288, 41}}, {{213, 256, 288, 41}, {213, 185, 288, 41}}, {{325, 5, 162, 24}, {325, 29, 162, 24}}, {{495, 21, 3, 3}, {213, 21, 285, 105}}, {{-130, 136, 130, 77}, {0, 136, 130, 77}},
 };
 
 PinkSlipsCarSelectState PinkSlipsScreenState[2];
@@ -237,6 +237,9 @@ void tScreenCarSelect::DrawOverlay(tOverlay *overlay)
             overlay->direction = 0;
         }
     }
+
+    if (overlay->ID == 6 && overlay->transition == 0)
+        return;
 
     const PSX_RECT &from = overlay->location[0];
     const PSX_RECT &to = overlay->location[1];
@@ -584,7 +587,9 @@ void tScreenCarSelect::DrawVideoWall(sint16 y)
     FUNCTION_MARKER(0x8003C118, "FRONT.BIN");
     tCarInfo carInfo;
     bool validCar = GetCar(carInfo);
+    const uint32 backgroundStart = hd_ui_image_start();
     DrawBackgroundImage(0, 28, fPermShapes.fShapes, 150);
+    hd_ui_car_background(backgroundStart, fScreenFadeVal);
     DrawOverlay(fCurrentOverlays[0]);
     if ((fSwapShapes.fFlags & 1) != 0 && fTVsInitialized == 0)
     {

@@ -13,6 +13,7 @@ public:
     static sint32 StartLoadPatch(SPEECHINFO *info);
     static void StartPatch(SPEECHINFO *info);
     static void systemtask(sint32 x);
+    static void ApplyVolumes(void);
     static sint16 AsyncPlayCommentary(char *name);
     static sint16 AsyncPlaySpeech(sint32 type, sint32 index);
     static char * StartBigfileRead(char *fname, sint32 offset, sint32 length, sint32 *vivHandle);

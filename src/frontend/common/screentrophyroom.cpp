@@ -1,5 +1,6 @@
 #include <stddef.h>
 #include "xport.h"
+#include "hd_ui.h"
 #include "eaclib/psx/eaclib.h"
 #include "eaclib/psx/globals.h"
 #include "eaclib/psx/pad.h"
@@ -155,7 +156,9 @@ void tScreenTrophyRoom::DrawBackground(void)
     DrawShapeExtended(frame, 0x410, 16, 16, 0, 0, &drawFlags3);
     sint32 fModNumber = frontEnd.tier == 0 ? 3 : 4;
     sint32 TROPHY_LEFTOFFSET = 276 - ((fModNumber * 95) >> 1);
+    const uint32 backgroundStart = hd_ui_image_start();
     DrawBackgroundImage(0, 24, gCurrentShapes, 0);
+    hd_ui_trophy_room_background(backgroundStart, fScreenFadeVal);
     PSXDrawBrightEndLine(0x232323, 106, 57, 300, 1, 3, fScreenFadeVal, 30);
     LoadTrophy();
     IsShapeFileLoaded(fSwapShapes);
@@ -197,6 +200,7 @@ void tScreenTrophyRoom::DrawBackground(void)
         }
         ScaleShapeExtended(frame, 0x600, x, y, fScreenFadeVal, 0, &drawFlags);
     }
+    hd_ui_background_behind(backgroundStart);
 }
 
 void tScreenTrophyRoom::LoadTrophy(void)

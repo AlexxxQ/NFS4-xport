@@ -5,6 +5,7 @@
 #include "xport.h"
 #include "psx.h"
 #include "eaclib/psx/pad.h"
+#include "frontend/common/feaudio.h"
 #include "frontend/common/fecars.h"
 #include "frontend/common/fecheats.h"
 #include "frontend/common/fememcard.h"
@@ -238,7 +239,8 @@ sint16 LoadGame(sint16 player, bool PinkSlips, bool)
     {
         if (frontEnd.raceType == 6)
             frontEnd.raceType = 0;
-        gMasterSFXLevel = (uint8)frontEnd.sfxVolume;
+        if (player == 0)
+            FeAudio::ApplyVolumes();
     }
     CURRENTLYUSINGMEMCARD = 0;
     return 0;

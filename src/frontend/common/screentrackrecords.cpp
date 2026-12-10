@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "xport.h"
+#include "hd_ui.h"
 #include "eaclib/psx/eaclib.h"
 #include "eaclib/psx/globals.h"
 #include "frontend/common/fefades.h"
@@ -197,5 +198,7 @@ void tScreenTrackRecords::DrawBackground(void)
         sint32 recordY = TextSys::WordY(0x260);
         PSXDrawSquare(Col, columnX - 6, recordY - 1, 2, 8);
     }
+    const uint32 backgroundStart = hd_ui_image_start();
     DrawBackgroundImage(11, 27, gCurrentShapes, 0);
+    hd_ui_records_background(backgroundStart, fScreenFadeVal);
 }

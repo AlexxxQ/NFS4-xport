@@ -41,6 +41,9 @@ void MenuNFS4::DrawTextBox(sint32 helpText, PSX_RECT &r, sint32 initialWidth, si
     if (reflected)
         drawFlags.tint[0] = CalcFadeVal(0, drawFlags.tint[0], 224 - r.y);
     DrawShape::SubtractNFS4RectEdges(r);
+    const sint32 visibleHeight = 240;
+    if (reflected && (r.y >= visibleHeight || r.y + r.h <= 0))
+        return;
     PSX_RECT temp;
     if (helpText >= 0)
     {
@@ -82,6 +85,14 @@ void MenuNFS4::DrawTextBox(sint32 helpText, PSX_RECT &r, sint32 initialWidth, si
             DrawShapeExtended(11, 0x118, (((((r.x + drawOffset) - dist) + textpix) + 8)), ypos, 0, 0, &drawFlags);
         }
         temp = r;
+        if (reflected)
+        {
+            // Clip the reflected glyphs in screen space before adding the VRAM offset.
+            const sint32 top = r.y < 0 ? 0 : r.y;
+            const sint32 bottom = r.y + r.h > visibleHeight ? visibleHeight : r.y + r.h;
+            temp.y = (sint16)top;
+            temp.h = (sint16)(bottom - top);
+        }
         temp.y = (sint16)((uint16)temp.y + (uint16)drenv->clip.y);
         temp.x = (sint16)((uint16)temp.x + 2);
         temp.w = (sint16)((uint16)temp.w - 4);

@@ -1,6 +1,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include "xport.h"
+#include "hd_ui.h"
 #include "frontend/common/femenudefs.h"
 #include "frontend/common/fetextrender.h"
 #include "frontend/common/fetourn.h"
@@ -76,7 +77,9 @@ void tScreenTrackInfo::DrawBackground(void)
     FETextRender::MenuTextPositionedJustify(SelectListOffOn[fTrack.fTimeOfDay], 480, 188, 1, textState_Hilighted, textType_ScreenInfo);
     FETextRender::MenuTextPositionedJustify(SelectListOffOn[fTrack.fWeather], 480, 206, 1, textState_Hilighted, textType_ScreenInfo);
     FETextRender::MenuTextPositionedJustify(trackInfo->fSpeedoCountry + 0x43, 478, 33, 1, textState_Unselected, textType_TrackRecords);
+    const uint32 backgroundStart = hd_ui_image_start();
     DrawBackgroundImage(0, 33, fPermShapes.fShapes, 0);
+    hd_ui_race_info_background(backgroundStart, fScreenFadeVal);
     PSXDrawTransSquare(0, 320, 30, 160, 10, 1);
     FeDraw_SetABRMode(0);
     fVideoWall.UpdateTransition();

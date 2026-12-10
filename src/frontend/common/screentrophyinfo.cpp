@@ -117,6 +117,7 @@ void tScreenTrophyInfo::DrawBackground(void)
     drawFlags.custom_shapes = fSwapShapes.fShapes;
     sint32 frame = (tick / 12) % 32;
     ScaleShapeExtended(frame, 0x600, 70, -5, FadePartI, 0, &drawFlags);
+    const uint32 backgroundStart = hd_ui_image_start();
     const tTexture::ShapeInfo &banner = gCurrentShapes[0];
     const sint32 bannerU = banner.depth > 0 ? (banner.shapex & 63) * 16 / banner.depth : -1;
     const HdUiImage bannerImage(banner.tpage, bannerU, banner.shapey & 255, banner.width, banner.height);
@@ -128,4 +129,5 @@ void tScreenTrophyInfo::DrawBackground(void)
     for (sint32 i = 34; i < 63; ++i)
         if (i % 3 != 0)
             DrawShapeExtended(0, 0x410, i * 2, 0, FadePartIITheRevenge, 0, &drawFlags2);
+    hd_ui_trophy_info_background(backgroundStart, fScreenFadeVal);
 }

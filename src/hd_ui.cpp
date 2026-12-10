@@ -46,6 +46,7 @@ struct HdUiCommand
     bool explicitPage;
     bool semi;
     bool raw;
+    bool reflectionShade;
 };
 
 struct HdUiTach
@@ -122,7 +123,14 @@ static VID_MATERIAL *uiMaterials[6];
 static VID_SHADER *uiShader;
 static VID_SHADER *uiOverrideShader;
 static const uint8 uiCornerSlot = 6;
-static const uint8 uiTVStart = uiCornerSlot + 1;
+static const uint8 uiTrackBackgroundSlot = uiCornerSlot + 1;
+static const uint8 uiRecordsBackgroundSlot = uiTrackBackgroundSlot + 1;
+static const uint8 uiTournamentBackgroundSlot = uiRecordsBackgroundSlot + 1;
+static const uint8 uiRaceInfoBackgroundSlot = uiTournamentBackgroundSlot + 1;
+static const uint8 uiCarBackgroundSlot = uiRaceInfoBackgroundSlot + 1;
+static const uint8 uiTrophyRoomBackgroundSlot = uiCarBackgroundSlot + 1;
+static const uint8 uiTrophyInfoBackgroundSlot = uiTrophyRoomBackgroundSlot + 1;
+static const uint8 uiTVStart = uiTrophyInfoBackgroundSlot + 1;
 static const uint8 uiTVPictures = 31;
 static const uint8 uiImageSlots = uiTVStart + uiTVPictures;
 static const sint32 uiTVLeft = 163, uiTVTop = 42, uiTVWidth = 320, uiTVHeight = 168;
@@ -316,7 +324,9 @@ void hd_ui_frontend_marker(uint32 token)
 }
 
 static const char uiOverrideFragment[] =
-    "void main(){vec4 color=texture(uTex,vUV);outColor=vec4(color.rgb*vColor.rgb,color.a);}";
+    "flat in uvec4 vUiTex;"
+    "void main(){if((vUiTex.z&2u)!=0u){outColor=vec4(0.0,0.0,0.0,vColor.r);return;}"
+    "vec4 color=texture(uTex,vUV);outColor=vec4(color.rgb*vColor.rgb,color.a);}";
 
 static void hd_ui_load_image(uint8 slot)
 {
@@ -326,6 +336,20 @@ static void hd_ui_load_image(uint8 slot)
     char name[16];
     if (tv)
         sprintf(name, "zyvid%02d.htv", sint32(slot - uiTVStart));
+    else if (slot == uiCarBackgroundSlot)
+        strcpy(name, "zcars.hbg");
+    else if (slot == uiTrophyRoomBackgroundSlot)
+        strcpy(name, "ztrophy.hbg");
+    else if (slot == uiTrophyInfoBackgroundSlot)
+        strcpy(name, "zsti.hbg");
+    else if (slot == uiTournamentBackgroundSlot)
+        strcpy(name, "ztourn.hbg");
+    else if (slot == uiRaceInfoBackgroundSlot)
+        strcpy(name, "zinfo.hbg");
+    else if (slot == uiRecordsBackgroundSlot)
+        strcpy(name, "zrec.hbg");
+    else if (slot == uiTrackBackgroundSlot)
+        strcpy(name, "ztrack.hbg");
     else if (corner)
         strcpy(name, "zperm030.hui");
     else
@@ -380,14 +404,19 @@ uint32 hd_ui_image_start(void)
     return uiBuild.count;
 }
 
+static bool hd_ui_image_ready(uint8 slot)
+{
+    if (!uiActive || !uiBuild.frontend || !FramePresentation::WantsHd())
+        return false;
+    if (!uiOverrideChecked[slot])
+        hd_ui_load_image(slot);
+    return uiOverrideTextures[slot] != 0;
+}
+
 static void hd_ui_replace_image(uint32 first, uint8 slot, sint32 x, sint32 y,
                                 sint32 width, sint32 height, uint32 color)
 {
-    if (!uiActive || !uiBuild.frontend || !FramePresentation::WantsHd())
-        return;
-    if (!uiOverrideChecked[slot])
-        hd_ui_load_image(slot);
-    if (uiOverrideTextures[slot] == 0)
+    if (!hd_ui_image_ready(slot))
         return;
     // The original PSX ordering table still contains the stock artwork.
     // Replace only its commands in the HD renderer's capture.
@@ -418,6 +447,73 @@ void hd_ui_main_background(uint32 first, uint8 language, sint32 fade)
 {
     if (language < uiCornerSlot)
         hd_ui_replace_image(first, language, 0, 0, 512, 256, hd_ui_image_fade(fade));
+}
+
+void hd_ui_track_background(uint32 first, sint32 fade)
+{
+    hd_ui_replace_image(first, uiTrackBackgroundSlot, 0, 0, 512, 256, hd_ui_image_fade(fade));
+}
+
+void hd_ui_records_background(uint32 first, sint32 fade)
+{
+    hd_ui_replace_image(first, uiRecordsBackgroundSlot, 0, 0, 512, 256, hd_ui_image_fade(fade));
+}
+
+void hd_ui_tournament_background(uint32 first, sint32 fade)
+{
+    hd_ui_replace_image(first, uiTournamentBackgroundSlot, 0, 0, 512, 256, hd_ui_image_fade(fade));
+}
+
+void hd_ui_race_info_background(uint32 first, sint32 fade)
+{
+    hd_ui_replace_image(first, uiRaceInfoBackgroundSlot, 0, 0, 512, 256, hd_ui_image_fade(fade));
+}
+
+void hd_ui_car_background(uint32 first, sint32 fade)
+{
+    if (!hd_ui_image_ready(uiCarBackgroundSlot))
+        return;
+
+    // The full-size artwork already contains the reflection and its attenuation.
+    const uint32 tint = hd_ui_image_fade(fade);
+    hd_ui_replace_image(first, uiCarBackgroundSlot, 0, 0, 512, 256, tint);
+    if (uiBuild.count != first + 1)
+        return;
+
+    // Submit the shade after the frame and TV reflections in draw order.
+    hd_ui_replace_image(first + 1, uiCarBackgroundSlot, 0, hdMenuReflectionTop,
+                        512, hdMenuReflectionBottom - hdMenuReflectionTop, 0);
+    if (uiBuild.count != first + 2)
+        return;
+    HdUiCommand &shade = uiBuild.commands[first + 1];
+    shade.reflectionShade = true;
+    shade.color[2] = shade.color[3] = hdMenuReflectionOpacity * 0x010101;
+    shade.order = first;
+    uiBuild.commands[first].order = first + 1;
+}
+
+void hd_ui_trophy_room_background(uint32 first, sint32 fade)
+{
+    hd_ui_replace_image(first, uiTrophyRoomBackgroundSlot, 0, 0, 512, 256, hd_ui_image_fade(fade));
+}
+
+void hd_ui_trophy_info_background(uint32 first, sint32 fade)
+{
+    hd_ui_replace_image(first, uiTrophyInfoBackgroundSlot, 0, 0, 512, 256, hd_ui_image_fade(fade));
+}
+
+void hd_ui_background_behind(uint32 first)
+{
+    if (first >= uiBuild.count || uiBuild.commands[first].kind != 4)
+        return;
+
+    // Later commands draw first in the PSX ordering table.
+    HdUiCommand background = uiBuild.commands[first];
+    const uint32 last = uiBuild.count - 1;
+    memmove(uiBuild.commands + first, uiBuild.commands + first + 1, (last - first) * sizeof(background));
+    uiBuild.commands[last] = background;
+    for (uint32 i = first; i <= last; ++i)
+        uiBuild.commands[i].order = i;
 }
 
 void hd_ui_menu_corner(uint32 first, sint32 x, sint32 y, sint32 width, sint32 height, sint32 fade)
@@ -1346,7 +1442,7 @@ bool hd_ui_prepare(sint32 width, sint32 height, float phase)
             out->alpha = command->semi ? 0.5f : 1.0f;
             out->tex[0] = command->page;
             out->tex[1] = command->clut;
-            out->tex[2] = command->raw;
+            out->tex[2] = command->raw | (command->reflectionShade ? 2u : 0u);
             out->tex[3] = !command->textured;
             if (command->textured && command->image.width != 0 && (command->page & 0x19f) == command->imagePage)
             {

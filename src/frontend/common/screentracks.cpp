@@ -301,7 +301,9 @@ void tScreenTrackSelect::DrawVideoWall(void)
     tTrackInformation trackInfo;
     trackManager.GetTrack((uint8)frontEnd.track[(uint8)frontEnd.pinkSlipsTrackIndex], trackInfo);
     FETextRender::MenuTextPositionedJustify(trackInfo.fSpeedoCountry + 0x43, 478, 33, 1, textState_Unselected, textType_TrackRecords);
+    const uint32 backgroundStart = hd_ui_image_start();
     DrawBackgroundImage(0, 28, fPermShapes.fShapes, 150);
+    hd_ui_track_background(backgroundStart, fScreenFadeVal);
     PSXDrawTransSquare(0, 320, 30, 160, 10, 1);
     FeDraw_SetABRMode(0);
     if ((fSwapShapes.fFlags & 1) != 0 && !fTVsInitialized)

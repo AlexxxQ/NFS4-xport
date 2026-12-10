@@ -7,6 +7,7 @@
 #include "frontend/common/feaudio.h"
 #include "game/common/audiocmn.h"
 #include "game/common/audiomus.h"
+#include "game/common/nfs3.h"
 #include "game/common/paths.h"
 #include "lib/psx/getm.h"
 #include "lib/psx/nullfunc.h"
@@ -43,6 +44,16 @@ static char xport_allLanguages_string_3[] = "zSpan";
 static char xport_allLanguages_string_4[] = "zItal";
 static char xport_allLanguages_string_5[] = "zSwed";
 char *allLanguages[6] = { xport_allLanguages_string_0, xport_allLanguages_string_1, xport_allLanguages_string_2, xport_allLanguages_string_3, xport_allLanguages_string_4, xport_allLanguages_string_5 };
+
+void FeAudio::ApplyVolumes(void)
+{
+    gMasterMusicLevel = (uint8)frontEnd.musicVolume;
+    gMasterSFXLevel = (uint8)frontEnd.sfxVolume;
+    gMasterFENarrationLevel = (uint8)frontEnd.narrationVolume;
+    gMasterEngineLevel = (uint8)frontEnd.engineVolume;
+    gMasterAmbientLevel = (uint8)frontEnd.ambientVolume;
+    AudioMus::Volume((gMasterMusicLevel * 35) >> 6);
+}
 
 static void StopCommentary(bool restoreMusic)
 {

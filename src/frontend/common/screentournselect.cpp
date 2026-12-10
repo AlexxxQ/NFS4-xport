@@ -1,6 +1,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include "xport.h"
+#include "hd_ui.h"
 #include "psx.h"
 #include "eaclib/psx/globals.h"
 #include "frontend/common/fefades.h"
@@ -120,7 +121,9 @@ void tScreenTournSelect::DrawVideoWall(void)
     FUNCTION_MARKER(0x8003FBCC, "FRONT.BIN");
     tDrawShapeExtended drawFlags;
     drawFlags.custom_shapes = fSwapShapes.fShapes;
+    const uint32 backgroundStart = hd_ui_image_start();
     DrawBackgroundImage(0, 34, fPermShapes.fShapes, 0);
+    hd_ui_tournament_background(backgroundStart, fScreenFadeVal);
     for (sint32 j = 244; j < 485; j += 80)
         PSXDrawTransSquare(0x202020, j, 41, 2, 97, 1);
     for (sint32 j = 89; j < 137; j += 48)

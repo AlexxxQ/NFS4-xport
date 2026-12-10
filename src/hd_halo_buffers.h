@@ -15,7 +15,7 @@ static HdHaloBuffer *haloBufferCapture;
 
 static const char haloBufferVertex[] =
     "layout(location=0)in vec4 aPos;uniform sampler2D uAux0;uniform sampler2D uAux1;uniform vec4 uDraw[18];"
-    "out vec2 vUV;out vec4 vColor;out float vDepth;out vec2 vFog;out vec3 vAtmospherePosition;flat out uvec4 vSkyTex;flat out ivec4 vEffectRegion;"
+    "out vec2 vUV;out vec4 vColor;out float vDepth;out vec2 vFog;out vec2 vReflectionClip;out vec3 vAtmospherePosition;flat out uvec4 vSkyTex;flat out ivec4 vEffectRegion;"
     "vec3 rgb(float f){uint c=uint(f);return vec3(c&255u,(c>>8)&255u,(c>>16)&255u)/255.0;}"
     "void main(){int row=int(aPos.x),vertex=int(aPos.y);vec4 center=texelFetch(uAux0,ivec2(0,row),0),size=texelFetch(uAux0,ivec2(1,row),0),colors=texelFetch(uAux0,ivec2(2,row),0),settings=texelFetch(uAux0,ivec2(3,row),0);"
     "vec4 source=texelFetch(uAux1,ivec2(vertex*2,int(settings.x)),0),target=texelFetch(uAux1,ivec2(vertex*2+1,int(settings.x)),0);"
@@ -25,7 +25,7 @@ static const char haloBufferVertex[] =
     "p+=center.xy;float depth=center.z;gl_Position=vec4(p.x*2.0*depth/colors.z,-p.y*2.0*depth/colors.w,depth*(65536.0/65534.0)-131070.0/65534.0,depth);"
     "float bias=texelFetch(uAux0,ivec2(6,row),0).x;if(bias!=0.0)gl_Position.z=(65536.0/65534.0-(131070.0/65534.0)/max(depth+bias,1.0))*depth;"
     "if(settings.y>0.5){vec4 plane=texelFetch(uAux0,ivec2(4,row),0),projection=texelFetch(uAux0,ivec2(5,row),0);vec2 ray=gl_Position.xy/depth*projection.xy;float d=dot(plane.xyz,vec3(ray,1.0));float z=plane.w/d;if(d>0.0001&&z>0.0){gl_Position.xy*=z/depth;depth=z;gl_Position.z=z*(65536.0/65534.0)-131070.0/65534.0;gl_Position.w=z;}}"
-    "if(uDraw[7].w>0.5)gl_Position.xy=gl_Position.xy*uDraw[6].xy+gl_Position.w*uDraw[6].zw;if(!valid||aPos.y>=settings.z)gl_Position=vec4(2.0,2.0,2.0,1.0);vColor=vec4(source.z==1.0?rgb(colors.x):source.z==2.0?rgb(colors.y):vec3(0.0),1.0);vUV=vec2(0.0);vSkyTex=uvec4(0u);vEffectRegion=ivec4(0);vDepth=depth;vFog=vec2(0.0);"
+    "vReflectionClip=gl_Position.yw;if(uDraw[7].w>0.5)gl_Position.xy=gl_Position.xy*uDraw[6].xy+gl_Position.w*uDraw[6].zw;if(!valid||aPos.y>=settings.z)gl_Position=vec4(2.0,2.0,2.0,1.0);vColor=vec4(source.z==1.0?rgb(colors.x):source.z==2.0?rgb(colors.y):vec3(0.0),1.0);vUV=vec2(0.0);vSkyTex=uvec4(0u);vEffectRegion=ivec4(0);vDepth=depth;vFog=vec2(0.0);"
     "vAtmospherePosition=vec3(abs(uDraw[17].x)>0.000001?gl_Position.x/uDraw[17].x:0.0,abs(uDraw[17].y)>0.000001?gl_Position.y/uDraw[17].y:0.0,depth);}"
     ;
 

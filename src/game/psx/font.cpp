@@ -54,7 +54,7 @@ void Font::SetABR(sint32 abr)
 void Font::Blit(sint32 x, sint32 y, void *src, sint32 u, sint32 v, charactertbl *ch, sint32)
 {
     FUNCTION_MARKER(0x800CB2AC, "NFS4.EXE");
-    uint32 xy = ((uint32)y << 16) | x;
+    uint32 xy = ((uint32)(uint16)y << 16) | (uint16)x;
     Draw::PrimStruct *cprim = &DrawC::carCache.head.cprim;
     SPRT *sprt = reinterpret_cast<SPRT *>(cprim->PrimPtr);
     uint32 *ot = cprim->LastPrim;

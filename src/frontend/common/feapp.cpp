@@ -492,7 +492,26 @@ tAppCommand tFEApplication::MainLoop(tMenu *newMenu)
         {
             uint32 tick = ticks;
             bool doRedraw = true;
-            for (fPlayer = 0; (uint8)fPlayer < 2; fPlayer = (char)((uint8)fPlayer + 1))
+            bool closingSplitScreen = stackBackupPin < 0 && fCurrentMenu[1] != 0;
+            if (closingSplitScreen && fTransitionToMenu[0] != 0 &&
+                fCurrentMenu[0]->TransitionIsFinished() && fCurrentMenu[1]->TransitionIsFinished() &&
+                (fParentMenu[1] == 0 || fParentMenu[1]->TransitionIsFinished()) &&
+                (fCurrentScreen[0] == 0 || fCurrentScreen[0]->TransitionIsFinished()) &&
+                (fCurrentScreen[1] == 0 || fCurrentScreen[1]->TransitionIsFinished()))
+            {
+                // Both car selectors share the car cache and the DCT workspace.
+                // Keep both alive through the fade, then close them before drawing again.
+                fPlayer = 1;
+                if (fCurrentScreen[1] != 0)
+                    fCurrentScreen[1]->Cleanup();
+                fCurrentMenu[1] = 0;
+                fCurrentScreen[1] = 0;
+                fParentMenu[1] = 0;
+                fTransitionToMenu[1] = 0;
+                fTransitionToScreen[1] = 0;
+                closingSplitScreen = false;
+            }
+            for (fPlayer = 0; !closingSplitScreen && (uint8)fPlayer < 2; fPlayer = (char)((uint8)fPlayer + 1))
             {
                 if (fTransitionToMenu[(uint8)fPlayer] != 0)
                 {
@@ -508,7 +527,7 @@ tAppCommand tFEApplication::MainLoop(tMenu *newMenu)
                                 finished = screen->TransitionIsFinished();
                         }
                         if (!finished)
-                            goto checkSecondPlayer;
+                            goto processScreenTransition;
                         menu = fCurrentMenu[(uint8)fPlayer];
                         if (menu != 0)
                             wasSubMenu = menu->IsSubMenu();
@@ -536,23 +555,7 @@ tAppCommand tFEApplication::MainLoop(tMenu *newMenu)
                     }
                     demoLoopLastInputTick = ticks;
                 }
-            checkSecondPlayer:
-                if ((uint8)fPlayer == 1)
-                {
-                    tMenu *menu = fCurrentMenu[(uint8)fPlayer];
-                    if (menu != 0 && menu->TransitionIsFinished() && stackBackupPin < 0)
-                    {
-                        menu = fParentMenu[(uint8)fPlayer];
-                        if (menu == 0 || menu->TransitionIsFinished())
-                        {
-                            fCurrentMenu[(uint8)fPlayer] = 0;
-                            tScreen *screen = fCurrentScreen[(uint8)fPlayer];
-                            if (screen != 0)
-                                screen->Cleanup();
-                            fCurrentScreen[(uint8)fPlayer] = 0;
-                        }
-                    }
-                }
+            processScreenTransition:
                 if (fTransitionToScreen[(uint8)fPlayer] != 0)
                 {
                     tScreen *screen = fCurrentScreen[(uint8)fPlayer];
@@ -670,7 +673,8 @@ tAppCommand tFEApplication::MainLoop(tMenu *newMenu)
                                 fCurrentScreen[1]->TransitionOff(tScreen::kScreen_TransitionTypeScreen, 0);
                                 backDepth[1] = 0;
                             }
-                            else if ((uint8)fPlayer == 1 && backDepth[1] <= 0 && fCurrentMenu[1] != 0)
+                            // The other player may already have started closing both menus.
+                            else if ((uint8)fPlayer == 1 && stackBackupPin > 0 && backDepth[1] <= 0 && fCurrentMenu[1] != 0)
                             {
                                 backDepth[0] = stackBackupPin - 1;
                                 fCurrentMenu[1]->TransitionOff();

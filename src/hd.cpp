@@ -7820,7 +7820,9 @@ bool hd_frontend_halo_buffer_begin(uint32 slot, uint32 faces)
         vid_mat_data(frontendHaloBase)->depth_test = 1;
         vid_mat_commit(frontendHaloBase);
     }
-    return hd_halo_prepare(frontendHaloGpu + slot, faces, frontendHaloBase, "void main(){outColor=vec4(vColor.rgb,1.0);}");
+    return hd_halo_prepare(frontendHaloGpu + slot, faces, frontendHaloBase,
+        "in vec2 vReflectionClip;uniform vec4 uDraw[18];\n" HD_FRONTEND_REFLECTION_GLSL
+        "void main(){outColor=vec4(vColor.rgb*menuReflectionLight(vReflectionClip,uDraw[7].xyz),1.0);}");
 }
 
 uint32 hd_frontend_halo_buffer_geometry(uint32 slot, uint32 first, const COORD16 *points, sint16 flag, sint32 type, const float matrix[3][4], bool mirror, float x, float y, float depthBias)
@@ -7839,12 +7841,13 @@ uint32 hd_frontend_halo_buffer_geometry(uint32 slot, uint32 first, const COORD16
     return used;
 }
 
-bool hd_frontend_halo_buffer_render(uint32 slot, uint32 count, const float mapping[4])
+bool hd_frontend_halo_buffer_render(uint32 slot, uint32 count, const float mapping[4], bool reflected)
 {
     if (count == 0)
         return true;
     float uniforms[18][4] = {};
     memcpy(uniforms[6], mapping, 4 * sizeof(float));
+    hd_frontend_reflection_uniforms(uniforms[7], reflected);
     uniforms[7][3] = 1;
     vid_uniforms(&uniforms[0][0], 18);
     vid_pass(frontendHaloGpu[slot].material);

@@ -798,7 +798,7 @@ static bool hd_frontend_backdrop_render(sint32 slot, uint32 layers = 7)
 }
 
 static const char menuVertex[] = "layout(location=0)in vec4 aPos;layout(location=1)in vec2 aUV;layout(location=3)in vec4 aN;layout(location=5)in uvec4 aTex;\n"
-                                 "uniform vec4 uDraw[12];uniform highp usampler2D uAux0;out vec2 vUV;out vec2 vHDUV;flat out uint vMenuUV16;out vec4 vColor;out float vDepth;out vec2 vFog;flat out uvec4 vMenuTex;flat out ivec4 vRegion;smooth out vec3 vMenuNormal;flat out uint vMenuFacet;\n"
+                                 "uniform vec4 uDraw[12];uniform highp usampler2D uAux0;out vec2 vUV;out vec2 vHDUV;out vec2 vReflectionClip;flat out uint vMenuUV16;out vec4 vColor;out float vDepth;out vec2 vFog;flat out uvec4 vMenuTex;flat out ivec4 vRegion;smooth out vec3 vMenuNormal;flat out uint vMenuFacet;\n"
                                  "uvec4 meta(uint i){return texelFetch(uAux0,ivec2(int(i),int(uDraw[3].w)),0);}\n"
                                  "void main(){vec4 p=vec4(aPos.xyz,1.0);vec3 c=vec3(dot(uDraw[0],p),dot(uDraw[1],p),dot(uDraw[2],p));uint index=aTex.x;uint mode=uint(uDraw[4].w)&9u;uint flags=(mode&8u)!=0u?meta(141u+index).x:0u;\n"
                                  "flags=(aTex.y&32768u)!=0u?flags>>8:flags&255u;if((aTex.y&1008u)!=0u){flags&=(aTex.y&4095u)>>4;if(flags!=0u){while((flags&3u)==0u)flags>>=2;}}\n"
@@ -813,9 +813,9 @@ static const char menuVertex[] = "layout(location=0)in vec4 aPos;layout(location
                                  "vHDUV=(vMenuUV16!=0u)?(aUV+vec2(hdOffset))/256.0:vec2(0.0);"
                                  "vUV=uv16?mod(aUV*(255.0/256.0)+vec2(offset),256.0)+vec2(0.5):vec2(uvec2(ivec2((aTex.w&32768u)!=0u?round(aUV*(255.0/256.0)):aUV)+offset)&uvec2(255u))+vec2(0.5);vColor=vec4(mode==8u&&(flags&128u)!=0u?vec3(128.0/255.0):uDraw[4].rgb,1.0);vMenuTex=uvec4(info.xy,mode==0u?((uint(uDraw[4].w)&2u)!=0u?aTex.y&1u:0u):(mode&8u)!=0u?aTex.y&1u:0u,index<settings.z?1u:0u);uint hdPage=info.w&7u;if(hdPage>0u&&hdPage<=6u)vMenuTex.w|=2u|(hdPage<<2)|(info.w&32u);vRegion=index<settings.z?ivec4(meta(198u+index)):ivec4(0);\n"
                                  "vMenuNormal=aN.xyz;vMenuFacet=aTex.y;\n"
-                                 "vDepth=c.z;vFog=vec2(0.0);gl_Position=vec4(c.x*uDraw[3].x+c.z*uDraw[3].y,c.z*uDraw[3].z-c.y*uDraw[9].w,1.0000305*c.z-2.0000305,c.z);gl_Position.xy=gl_Position.xy*uDraw[10].xy+gl_Position.w*uDraw[10].zw;}\n";
+                                 "vDepth=c.z;vFog=vec2(0.0);gl_Position=vec4(c.x*uDraw[3].x+c.z*uDraw[3].y,c.z*uDraw[3].z-c.y*uDraw[9].w,1.0000305*c.z-2.0000305,c.z);vReflectionClip=gl_Position.yw;gl_Position.xy=gl_Position.xy*uDraw[10].xy+gl_Position.w*uDraw[10].zw;}\n";
 
-static const char menuFragment[] = "flat in uvec4 vMenuTex;flat in ivec4 vRegion;flat in uint vMenuUV16;in vec2 vHDUV;smooth in vec3 vMenuNormal;flat in uint vMenuFacet;uniform vec4 uDraw[12];uniform highp usampler2D uAux0;uniform highp sampler2DArray uAux4;\n" VID_PSX_SAMPLING_GLSL HD_VRAM_WORD_GLSL HD_PSX_COLOR_GLSL HD_WHEEL_UPGRADE_GLSL "uvec4 menuMeta(uint id){return texelFetch(uAux0,ivec2(int(id),int(uDraw[3].w)),0);}\n"
+static const char menuFragment[] = "flat in uvec4 vMenuTex;flat in ivec4 vRegion;flat in uint vMenuUV16;in vec2 vHDUV;in vec2 vReflectionClip;smooth in vec3 vMenuNormal;flat in uint vMenuFacet;uniform vec4 uDraw[12];uniform highp usampler2D uAux0;uniform highp sampler2DArray uAux4;\n" VID_PSX_SAMPLING_GLSL HD_VRAM_WORD_GLSL HD_PSX_COLOR_GLSL HD_WHEEL_UPGRADE_GLSL HD_FRONTEND_REFLECTION_GLSL "uvec4 menuMeta(uint id){return texelFetch(uAux0,ivec2(int(id),int(uDraw[3].w)),0);}\n"
                                    "void main(){vec2 uv=vUV;vec3 tint=vColor.rgb;uvec4 tex=vMenuTex;ivec4 region=vRegion;if(uDraw[5].x>0.5){vec3 n=vec3(dot(uDraw[6].xyz,vMenuNormal),dot(uDraw[7].xyz,vMenuNormal),dot(uDraw[8].xyz,vMenuNormal));uvec4 e=menuMeta(193u);"
                                    "uv=vec2(n.x,abs(n.z))+vec2(e.z+64u,e.w)+vec2(0.5);region=ivec4(menuMeta(195u));"
                                    "if(region.z>0&&region.w>0)uv=clamp(uv,vec2(region.xy)+vec2(0.5),vec2(region.xy+region.zw)-vec2(0.5));else uv=mod(uv-vec2(0.5),vec2(256.0))+vec2(0.5);"
@@ -827,7 +827,7 @@ static const char menuFragment[] = "flat in uvec4 vMenuTex;flat in ivec4 vRegion
                                    "vec4 color=hdPsxColor(uv,tex.y,tex.x,region,alphaClass,word);if((tex.w&2u)!=0u){bool exactHD=vMenuUV16!=0u&&uDraw[5].x<=0.5;vec2 p=exactHD?vHDUV*512.0:uv*2.0+vec2(0.5);if(!exactHD&&region.z>0&&region.w>0)p=clamp(p,vec2(region.xy)*2.0+vec2(0.5),vec2(region.xy+region.zw)*2.0-vec2(0.5));float layer=uDraw[3].w*6.0+float(((tex.w>>2)&7u)-1u);vec3 palette=color.rgb;color=texture(uAux4,vec3(p/512.0,layer));if((tex.w&32u)!=0u)color.rgb=hdWheelUpgrade(color.rgb,palette);}"
                                    "if(color.a==0.0)discard;if(pass==7u){if(!glass||color.a>=0.999)discard;}else if(glass&&color.a<0.999)discard;"
                                    "if(pass==6u){outColor=vec4(0.0);return;}"
-                                   "outColor=vec4(clamp(color.rgb*tint*(255.0/128.0),0.0,1.0),pass==7u?color.a:uParams[0].y);}\n";
+                                   "outColor=vec4(clamp(color.rgb*tint*(255.0/128.0),0.0,1.0)*menuReflectionLight(vReflectionClip,uDraw[11].yzw),pass==7u?color.a:uParams[0].y);}\n";
 
 static bool hd_frontend_resources(void)
 {
@@ -981,7 +981,7 @@ static bool hd_frontend_halos(sint32 slot)
     hd_frontend_halo_vertices += used;
     if (used == 0)
         return true;
-    return hd_frontend_halo_buffer_render(slot, used, menuMapping);
+    return hd_frontend_halo_buffer_render(slot, used, menuMapping, pass->reflected);
 }
 
 static int hd_frontend_draw_compare(const void *left, const void *right)
@@ -1030,6 +1030,7 @@ static bool hd_frontend_car_draws(sint32 index, HdFrontendModel *model, uint32 c
         memcpy(uniforms[10], menuMapping, sizeof(menuMapping));
         uniforms[9][3] = 1024.0f / 240;
         uniforms[11][0] = draw->hdGlass ? 1.0f : 0.0f;
+        hd_frontend_reflection_uniforms(&uniforms[11][1], source->reflected);
         for (sint32 effect = 0; effect < (pass < 0 ? 2 : 1); ++effect)
         {
             if (effect != 0 && ((source->envmap[partIndex] & 1) == 0 || hd_frontend_environment_enabled == 0))
