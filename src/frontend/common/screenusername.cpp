@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include "xport.h"
+#include "hd_ui.h"
 #include "frontend/common/fefades.h"
 #include "frontend/common/femenuoptions.h"
 #include "frontend/common/fetextrender.h"
@@ -130,6 +131,8 @@ void tScreenUserName::DrawBackground(void)
         DrawHorizontalLine(240, y, (sint16)(gridpos - (menu_kUserNameRows - i) * 2));
         y = (sint16)(y + 15);
     }
+    const uint32 backgroundStart = hd_ui_image_start();
     for (sint16 i = 0; i < 32; ++i)
         DrawShapeExtended(i, 0, 0, 0, fadebox, 0, 0);
+    hd_ui_user_background(backgroundStart, (uint8)frontEnd.language, fadebox);
 }

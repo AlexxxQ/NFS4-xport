@@ -487,7 +487,7 @@ void tScreenCarSelect::InitializeVideoWall(void)
     fVideoWall[0].SetAvailableIcon(28, 10, 310, 60, fPermShapes.fShapes);
     if ((fSwapShapes.fFlags & 1) != 0)
     {
-        fVideoWall[0].UpdateImages();
+        fVideoWall[0].UpdateImages(fSwapShapes.fFilename);
         fTVsInitialized = 1;
     }
 }
@@ -593,7 +593,7 @@ void tScreenCarSelect::DrawVideoWall(sint16 y)
     DrawOverlay(fCurrentOverlays[0]);
     if ((fSwapShapes.fFlags & 1) != 0 && fTVsInitialized == 0)
     {
-        fVideoWall[0].UpdateImages();
+        fVideoWall[0].UpdateImages(fSwapShapes.fFilename);
         fTVsInitialized = 1;
     }
     if (fScreenFadeVal > 0 && fTransitionOff)
@@ -935,7 +935,7 @@ void tScreenCarSelectDuel::InitializeVideoWall(void)
     if ((fSwapShapes.fFlags & 1) != 0)
     {
         fVideoWall[0].SetOffset(6, 0);
-        fVideoWall[0].UpdateImages();
+        fVideoWall[0].UpdateImages(fSwapShapes.fFilename);
         fTVsInitialized = 1;
     }
     fVideoWall[1].Initialize(tvConfigs + 5, fOpponentShapes.fShapes, 0, 5, tvSplitOrder, 0);
@@ -943,7 +943,7 @@ void tScreenCarSelectDuel::InitializeVideoWall(void)
     if ((fOpponentShapes.fFlags & 1) != 0)
     {
         fVideoWall[1].SetOffset(6, 105);
-        fVideoWall[1].UpdateImages();
+        fVideoWall[1].UpdateImages(fOpponentShapes.fFilename);
         fTVsInitialized = 1;
     }
 }
@@ -979,7 +979,7 @@ void tScreenCarSelectDuel::DrawVideoWall(sint16 y)
     {
         tVideoWall *wall = &fVideoWall[0];
         wall->SetOffset(6, 0);
-        wall->UpdateImages();
+        wall->UpdateImages(fSwapShapes.fFilename);
         fTVsInitialized = 1;
     }
     tVideoWall *wall = &fVideoWall[0];
@@ -1003,7 +1003,7 @@ void tScreenCarSelectDuel::DrawOpponentVideoWall(sint16 y)
     if ((fSwapShapes.fFlags & 1) != 0 && fOpponentTVsInitialized == 0)
     {
         fVideoWall[1].SetOffset(6, 105);
-        fVideoWall[1].UpdateImages();
+        fVideoWall[1].UpdateImages(fOpponentShapes.fFilename);
         fOpponentTVsInitialized = 1;
     }
     fVideoWall[1].UpdateTransition();
@@ -1251,8 +1251,10 @@ void tScreenCarSelectTwoPlayer::DrawVideoWall(sint16 y)
     FUNCTION_MARKER(0x8003E190, "FRONT.BIN");
     tCarInfo carInfo;
     bool validCar = GetCar(carInfo);
+    const uint32 backgroundStart = hd_ui_image_start();
     for (sint16 i = 0; i < 12; ++i)
         DrawShapeExtended(i, 0, 0, -y, fScreenFadeVal, 0, 0);
+    hd_ui_split_car_background(backgroundStart, y, fScreenFadeVal);
     if ((fSwapShapes.fFlags & 1) != 0 && fTVsInitialized == 0)
     {
         sint16 offset = FEApp->fPlayer != 0 ? 105 : 0;
@@ -1260,7 +1262,7 @@ void tScreenCarSelectTwoPlayer::DrawVideoWall(sint16 y)
         wall->SetOffset(6, offset);
         sint16 textY = FEApp->fPlayer != 0 ? 150 : 45;
         wall->SetAvailableText(248, 270, textY);
-        wall->UpdateImages();
+        wall->UpdateImages(fSwapShapes.fFilename);
         fTVsInitialized = 1;
     }
     if (fScreenFadeVal > 0 && fTransitionOff)
@@ -1455,7 +1457,7 @@ void tScreenCarSelectTwoPlayer::InitializeVideoWall(void)
     fVideoWall[0].Initialize(tvConfigs, fSwapShapes.fShapes, 0, 5, tvSplitOrder, 0);
     if ((fSwapShapes.fFlags & 1) != 0)
     {
-        fVideoWall[0].UpdateImages();
+        fVideoWall[0].UpdateImages(fSwapShapes.fFilename);
         fTVsInitialized = 1;
     }
 }

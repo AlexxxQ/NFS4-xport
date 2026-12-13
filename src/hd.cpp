@@ -1170,6 +1170,7 @@ struct HdCarSurface
     bool valid;
     bool castsShadow;
     bool opaque;
+    bool hdBumperAlpha;
     uint8 coverage;
     uint64 coverageSignature;
     bool coverageValid;
@@ -1230,6 +1231,7 @@ uint32 hd_car_halo_reflections_enabled = 1;
 static VID_SHADER *carShader;
 static VID_TEXTURE *carTransforms;
 static VID_MATERIAL *carMaterial[2];
+static VID_MATERIAL *carBumperAlphaMaterials[2];
 static VID_MATERIAL *carEffectMaterials[5][2];
 static VID_MATERIAL *carSemiMaterials[4][2];
 static VID_MATERIAL *carShadowMaterials[2];
@@ -2307,6 +2309,8 @@ static void hd_free(void)
         }
         vid_mat_free(carMaterial[orientation]);
         carMaterial[orientation] = 0;
+        vid_mat_free(carBumperAlphaMaterials[orientation]);
+        carBumperAlphaMaterials[orientation] = 0;
         vid_mat_free(carShadowMaterials[orientation]);
         carShadowMaterials[orientation] = 0;
     }
@@ -4183,7 +4187,7 @@ static const char carVertex[] = "layout(location=0) in vec4 aPos; layout(locatio
                                 "vUV=uv16?mod(aUV*(255.0/256.0)+offset,256.0)+vec2(0.5):vec2(uvec2(((aTex.w&32768u)!=0u?round(aUV*(255.0/256.0)):aUV)+offset)&uvec2(255u))+vec2(0.5);vColor=vec4(mode==8u&&(flags&128u)!=0u?vec3(128.0/255.0):uDraw[5].rgb,1.0);\n"
                                 "uint semi=mode==0u?(aTex.z&2u)!=0u?aTex.y&1u:0u:(mode&8u)!=0u?aTex.y&1u:0u;\n"
                                 "if(uDraw[6].w>0.5&&mode==0u)semi=0u;vReflective=(aTex.z&1u)!=0u&&(info.z&3u)==0u?1.0:0.0;vLocalNormal=localNormal;vEnvironmentNormal=aN.xyz;vCarFlags=uvec3(mode,flags,aTex.y);\n"
-                                "vDepth=c.z;vFog=vec2(0.0);vAtmospherePosition=c;vCarTex=uvec4(info.xy,semi,index<settings.z?1u:0u);uint hdPage=info.w&7u;if(hdPage>0u&&hdPage<=6u)vCarTex.w|=2u|(hdPage<<2)|(info.w&32u)|(wheelShadowUV?64u:0u);vRegion=index<settings.z?ivec4(meta(198u+index)):ivec4(0);\n"
+                                "vDepth=c.z;vFog=vec2(0.0);vAtmospherePosition=c;vCarTex=uvec4(info.xy,semi,index<settings.z?1u:0u);uint hdPage=info.w&7u;if(hdPage>0u&&hdPage<=6u)vCarTex.w|=2u|(hdPage<<2)|(info.w&32u)|(wheelShadowUV?64u:0u)|((partTransform==12u||partTransform==13u)&&(index==17u||index==37u)&&mode==0u?128u:0u);vRegion=index<settings.z?ivec4(meta(198u+index)):ivec4(0);\n"
                                 "if(uDraw[6].x>2.5){uvec4 map=meta(197u);vUV=aUV+vec2(0.5);vColor=aColor/255.0;vCarTex=uvec4(map.xy,2u,1u); }\n"
                                 "float decal=uDraw[6].w>0.5?0.0:max(aExtra.w,(info.z&3u)!=0u?0.25:0.0);float biased=max(c.z-decal,0.0001);"
                                 "float clipZ=decal>0.0?(biased*uDraw[3].z+uDraw[3].w)*c.z/biased:c.z*uDraw[3].z+uDraw[3].w;"
@@ -4200,13 +4204,15 @@ static const char carVertex[] = "layout(location=0) in vec4 aPos; layout(locatio
     "else{enabled=enabled&&(facet&1011u)!=0u;uv=vEnvironmentNormal.yz+vec2(map.z+64u,map.w+colors.w)+vec2(0.5);carWindow=uvec2(128u,192u);}" \
     "carOrigin=map.zw;tint=vec3(float(light)/255.0);tex=uvec4(map.xy,2u,enabled?1u:0u);}}" \
     "if((tex.w&1u)==0u)discard;bool semi=tex.z!=0u;uint stp=uint(uParams[0].x);\n" \
-    "if(uParams[0].z>1.5){if(!semi||(!premul&&((tex.y>>5)&3u)!=uint(uParams[0].w)))discard;stp=2u;}\n" \
+    "bool bumperAlpha=(tex.w&128u)!=0u;bool bumperAlphaPass=uParams[0].z>2.5;if(bumperAlphaPass&&!bumperAlpha)discard;\n" \
+    "if(!bumperAlphaPass&&uParams[0].z>1.5){if(!semi||(!premul&&((tex.y>>5)&3u)!=uint(uParams[0].w)))discard;stp=2u;}\n" \
     "else if(uParams[0].z>0.5)stp=semi?1u:0u;else if(!semi)stp=0u;\n" \
     "if((tex.w&64u)!=0u){float layer=uDraw[4].w*6.0+float(((tex.w>>2)&7u)-1u);float opacity=texture(uAux4,vec3(vHDUV,layer)).a;" \
     "if(opacity<=0.0)discard;outColor=vec4(vec3(opacity*(1.0-hdFogAmount())),1.0);return;}\n" \
     "uvec2 pixel=uvec2(ivec2(floor(uv)));pixel=(pixel&(~carWindow))|(carOrigin&carWindow);uint word=vidPsxDecode(tex.y,tex.x,ivec2(pixel));bool integrated=uParams[1].z>0.5&&semi&&blend==0u;if(integrated)stp=(word&32768u)!=0u?2u:1u;\n" \
     "vec4 c=hdPsxColor(uv,tex.y,tex.x,region,stp,word);if((tex.w&2u)!=0u){bool exactHD=vCarUV16!=0u;vec2 p=exactHD?vHDUV*512.0:uv*2.0+vec2(0.5);if(!exactHD&&region.z>0&&region.w>0)p=clamp(p,vec2(region.xy)*2.0+vec2(0.5),vec2(region.xy+region.zw)*2.0-vec2(0.5));float layer=uDraw[4].w*6.0+float(((tex.w>>2)&7u)-1u);vec3 palette=c.rgb;c=texture(uAux4,vec3(p/512.0,layer));if((tex.w&32u)!=0u)c.rgb=hdWheelUpgrade(c.rgb,palette);}\n" \
-    "vec3 lit=hdCarSun(hdCarEnvironment(hdLighting(clamp(c.rgb*tint*(255.0/128.0),0.0,1.0),c.rgb)));if(c.a==0.0)discard;outColor=integrated?hdPsxPremultiplied(hdFog(lit),0u,(word&32768u)!=0u):premul?hdPsxPremultiplied(additive?lit*(1.0-hdFogAmount()):hdFog(lit),blend,true):vec4(hdFog(lit),uParams[0].y); }\n"
+    "if(c.a==0.0||(bumperAlpha&&(bumperAlphaPass==(c.a>=0.999))))discard;\n" \
+    "vec3 lit=hdCarSun(hdCarEnvironment(hdLighting(clamp(c.rgb*tint*(255.0/128.0),0.0,1.0),c.rgb)));outColor=bumperAlphaPass?vec4(hdFog(lit),c.a):integrated?hdPsxPremultiplied(hdFog(lit),0u,(word&32768u)!=0u):premul?hdPsxPremultiplied(additive?lit*(1.0-hdFogAmount()):hdFog(lit),blend,true):vec4(hdFog(lit),uParams[0].y); }\n"
 
 static const char carFragment[] = HD_CAR_FRAGMENT_GLSL("vec3 hdCarEnvironment(vec3 base){return base;}\n");
 static const char carCompositeFragment[] = HD_CAR_FRAGMENT_GLSL(HD_CAR_ENVIRONMENT_GLSL);
@@ -4295,9 +4301,11 @@ static bool hd_car_resources(void)
     {
         if (carMaterial[orientation] == 0)
             carMaterial[orientation] = hd_car_material(VID_BLEND_NONE, true, 0, orientation + 1, 1, 1);
+        if (carBumperAlphaMaterials[orientation] == 0)
+            carBumperAlphaMaterials[orientation] = hd_car_material(VID_BLEND_ALPHA, false, 0, orientation + 1, 1, 3);
         if (carShadowMaterials[orientation] == 0)
             carShadowMaterials[orientation] = hd_car_material(orientation == 0 ? VID_BLEND_NONE : VID_BLEND_SUBTRACT, false, orientation == 0 ? 1.0f : 2.0f, 0);
-        if (carMaterial[orientation] == 0 || carShadowMaterials[orientation] == 0)
+        if (carMaterial[orientation] == 0 || carBumperAlphaMaterials[orientation] == 0 || carShadowMaterials[orientation] == 0)
             return false;
         const uint32 blends[5] = {VID_BLEND_NONE, VID_BLEND_ALPHA, VID_BLEND_ADD, VID_BLEND_SUBTRACT, VID_BLEND_ADD};
         const float alpha[5] = {1, 0.5f, 1, 1, 0.25f};
@@ -5129,14 +5137,15 @@ static bool hd_car_surface(const HdCarModel *car, sint32 part, const Transformer
     const bool relocatedSignal = car->type == 1 && mode == 8 && facet->textureIndex == 28
         && (texture == 28 || texture == 34) && car->overlayMaps[28 * 3].v != 88;
     const bool frontLightDecal = part == 22 && texture == 38 && mode == 8 && (flags & 1) == 0 && preciseUV;
-    const bool bumperDetail = (part == 12 || part == 13) && (texture == 17 || texture == 38)
+    const bool bumperDetail = (part == 12 || part == 13) && texture == 38
         && mode == 0 && (flags & 1) == 0 && preciseUV;
-    const bool useHdCoverage = (wheelShadow || relocatedSignal || frontLightDecal || (housing && texture == 29) || bumperDetail)
+    surface->hdBumperAlpha = (part == 12 || part == 13) && (texture == 17 || texture == 37) && mode == 0 && hd_car_has_hd_page(car, texture);
+    const bool useHdCoverage = (wheelShadow || relocatedSignal || frontLightDecal || (housing && texture == 29) || bumperDetail || surface->hdBumperAlpha)
         && hd_car_has_hd_page(car, texture);
     // The exported mask supplies the coverage for a subtractive wheel shadow.
     uint8 coverage = useHdCoverage ? (wheelShadow ? 2 : 1)
         : hd_car_facet_coverage(car->pixmaps + texture, facet, u, v, surface);
-    surface->castsShadow = (car->pixmaps[texture].flag & 3) == 0;
+    surface->castsShadow = !surface->hdBumperAlpha && (car->pixmaps[texture].flag & 3) == 0;
     surface->blend = (car->pixmaps[texture].tpage >> 5) & 3;
     surface->semi = (flags & 1) != 0 && ((mode == 0 && (envmap & 2) != 0 && detail != 3) || (mode & 8) != 0);
     surface->opaque = (coverage & (surface->semi ? 1 : 3)) != 0;
@@ -5385,7 +5394,12 @@ static void hd_cars_view(float phase, const MATRIXF *camera, const HdViewPose *v
                 mesh.count = 3;
                 HdOrderKey key = {order->bucket, HD_ORDER_CARS, (uint32)order->group, (uint32)bucket, (uint32)(slot * 57 + index), part->object->numFacet - 1 - part->facets[face], 0};
                 key.pass = 1;
-                if (surface.semi && surface.blend != 0 && hd_car_semi_enabled != 0)
+                if (surface.hdBumperAlpha && hd_car_semi_enabled != 0)
+                {
+                    hd_world_submit(&mesh, &submitModel, camera, view, viewport, logicalHeight, -1, average * 0x10101, slot, 0, 1, 0, part->batchFirst + face * 3, detail == 3 ? 1 : 0, 1, &key, carBumperAlphaMaterials[orientation]);
+                    ++hd_car_semi_draws;
+                }
+                else if (surface.semi && surface.blend != 0 && hd_car_semi_enabled != 0)
                 {
                     hd_world_submit(&mesh, &submitModel, camera, view, viewport, logicalHeight, -1, average * 0x10101, slot, 0, 1, 0, part->batchFirst + face * 3, detail == 3 ? 1 : 0, 1, &key, combined ? carCubeSemiMaterials[surface.blend == 2 ? 2 : 0][orientation] : carSemiMaterials[surface.blend == 2 ? 2 : 0][orientation]);
                     ++hd_car_semi_draws;

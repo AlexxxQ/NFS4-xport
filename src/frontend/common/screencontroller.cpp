@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "xport.h"
+#include "hd_ui.h"
 #include "psx.h"
 #include "eaclib/psx/eaclib.h"
 #include "eaclib/psx/globals.h"
@@ -1235,8 +1236,10 @@ void tScreenControllerConfig::DrawBackground(void)
 drawBackground:
     if ((fAnimFade != 0 || fTransitioningOut == 0) && fTransitioningIn != 0)
         DrawController();
+    const uint32 backgroundStart = hd_ui_image_start();
     for (sint32 i = 0; i < 12; ++i)
         ScaleShapeExtended(i + 10, 0, 0, 0, fade, 0, 0);
+    hd_ui_controller_background(backgroundStart, fade);
 }
 
 void tScreenControllerConfig::DrawForeground(void)
@@ -1361,8 +1364,10 @@ void tScreenControllerConfig::DrawForeground(void)
     sint16 fade = (sint16)(menuDefs->menuControllerConfig.fScreenFade >> 1);
     if (fade > 128)
         fade = 128;
+    const uint32 cornersStart = hd_ui_image_start();
     for (sint16 i = 0; i < 2; ++i)
         ScaleShapeExtended(i + 22, 0, 0, 0, fade, 0, 0);
+    hd_ui_controller_corners(cornersStart);
 }
 
 void tScreenControllerConfig::GetShapeInfo(sint16 &numPermShapes, sint16 &numSwapShapes, char **permFileName, char **swapFileName)

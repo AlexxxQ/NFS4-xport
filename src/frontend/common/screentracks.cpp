@@ -319,6 +319,12 @@ void tScreenTrackSelect::DrawVideoWall(void)
 void tScreenTrackSelect::ProcessInput(tPlayer, tInputKeyType &keyval, tMenuCommand &)
 {
     FUNCTION_MARKER(0x8004200C, "FRONT.BIN");
+    if (keyval == kInput_KeyType_Start)
+    {
+        const tMenu *menu = FEApp->fCurrentMenu[(uint8)FEApp->fPlayer];
+        if (menu != 0 && menu->fItemList[menu->fCurrentItem] == &menuDefs->itemTrackRecords)
+            keyval = kInput_KeyType_Cross;
+    }
     tInputKeyType key = keyval;
     if (key == kInput_KeyType_Square)
     {

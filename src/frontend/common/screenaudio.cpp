@@ -1,6 +1,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include "xport.h"
+#include "hd_ui.h"
 #include "eaclib/psx/eaclib.h"
 #include "eaclib/psx/ssysinit.h"
 #include "frontend/common/feaudio.h"
@@ -188,8 +189,10 @@ void tScreenAudio::DrawBackground(void)
             FETextRender::FullTextRGB(sBuildOutput, x, y, ColText, 0, 1);
         }
     }
+    const uint32 backgroundStart = hd_ui_image_start();
     for (sint32 i = 0; i < 32; ++i)
         DrawShapeExtended(i + 6, 1, 0, 0, fade, 0, 0);
+    hd_ui_audio_background(backgroundStart, fade);
 }
 
 void tScreenAudio::GetShapeInfo(sint16 &numPermShapes, sint16 &numSwapShapes, char **permFileName, char **swapFileName)

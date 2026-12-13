@@ -1160,10 +1160,15 @@ void tMenuItemControllerLeftRightChoice::Draw(sint32 ox, sint32 oy, bool)
     drawFlags.tint[0] = CalcFadeVal(0, 0xBEBE, fSelFade, fFadeVal);
     x = (sint16)x;
     y = (sint16)y;
-    DrawShapeExtended(10, 0x18, x + 131, y, 0, 1, &drawFlags);
-    DrawShapeExtended(11, 0x18, x + 161, y, 0, 1, &drawFlags);
-    DrawShapeExtended(30, 8, (x - (shape->width - 176)), y - 3, fFadeVal, 0, 0);
-    PSXDrawSquare(0, x, y - 3, (176 - shape->width), shape->height);
+    if (drawFlags.tint[0] != 0)
+    {
+        DrawShapeExtended(10, 0x19, x + 131, y, 0, 1, &drawFlags);
+        DrawShapeExtended(11, 0x19, x + 161, y, 0, 1, &drawFlags);
+    }
+    const sint32 fillWidth = 172 - shape->width;
+    const sint32 topY = y - 2;
+    DrawShapeExtended(30, 8, x + fillWidth, topY, fFadeVal, 0, 0);
+    PSXDrawSquare(0, x, topY, fillWidth, shape->height);
 }
 
 tInsideBoxLeftRightSlider::tInsideBoxLeftRightSlider(uint32 textDescription, tListIterator *dataPtr) : tMenuItemLeftRightSlider(textDescription, dataPtr)

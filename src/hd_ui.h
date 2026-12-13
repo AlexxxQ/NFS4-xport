@@ -52,10 +52,25 @@ void hd_ui_records_background(uint32 first, sint32 fade);
 void hd_ui_tournament_background(uint32 first, sint32 fade);
 void hd_ui_race_info_background(uint32 first, sint32 fade);
 void hd_ui_car_background(uint32 first, sint32 fade);
+void hd_ui_split_car_background(uint32 first, sint32 playerOffset, sint32 fade);
+void hd_ui_audio_background(uint32 first, sint32 fade);
+void hd_ui_display_background(uint32 first, sint32 fade);
+void hd_ui_controller_background(uint32 first, sint32 fade);
+void hd_ui_controller_corners(uint32 first);
+void hd_ui_user_background(uint32 first, uint8 language, sint32 fade);
 void hd_ui_trophy_room_background(uint32 first, sint32 fade);
 void hd_ui_trophy_info_background(uint32 first, sint32 fade);
 void hd_ui_background_behind(uint32 first);
 void hd_ui_menu_corner(uint32 first, sint32 x, sint32 y, sint32 width, sint32 height, sint32 fade);
+struct HdUiGarageTV
+{
+    PSX_RECT bounds;
+    sint32 slot;
+};
+
+sint32 hd_ui_garage_tv_slot(const char *name, sint32 width, sint32 height);
+void hd_ui_garage_tv_tile(uint32 first, const HdUiGarageTV &image, const PSX_RECT &tile,
+                          sint32 reflectionAxis, uint32 topTint, uint32 bottomTint);
 void hd_ui_tv_tile(uint32 first, sint32 picture, sint32 x, sint32 y, sint32 width, sint32 height, uint32 tint);
 bool hd_ui_frontend_ready(void);
 bool hd_ui_present(void);
@@ -66,6 +81,7 @@ void hd_ui_area(const PSX_RECT *area);
 bool hd_ui_quad(const uint32 position[4], const uint32 color[4], uint8 code, const uint32 texture[4] = 0);
 bool hd_ui_colored(const uint32 position[4], const uint32 color[4], uint8 code);
 bool hd_ui_flat(const uint32 position[4], uint32 color, uint8 code);
+bool hd_ui_title_glyph(sint32 x, sint32 y, sint32 u, sint32 v, sint32 width, sint32 height, uint32 tint);
 bool hd_ui_glyph(uint32 position, uint32 texture, uint32 color, uint32 size);
 void hd_ui_sprite(const SPRT *sprite);
 void hd_ui_ft4(const POLY_FT4 *quad);

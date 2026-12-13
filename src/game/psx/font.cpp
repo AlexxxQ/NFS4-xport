@@ -3,6 +3,7 @@
 #include "xport.h"
 #include "psx.h"
 #include "hd_ui.h"
+#include "frontend/common/fetools.h"
 #include "eaclib/psx/eaclib.h"
 #include "eaclib/psx/textcrnt.h"
 #include "game/common/frame.h"
@@ -66,7 +67,10 @@ void Font::Blit(sint32 x, sint32 y, void *src, sint32 u, sint32 v, charactertbl 
     uint32 row = (dv + (uint32)v) & 255;
     uint32 uv = ((uint32)gFontClut << 16) | (row << 8) | u;
     uint32 size = ((uint32)height << 16) | (uint16)width;
-    if (FramePresentation::DeferGlyph(sprt, xy, uv, font::tint | 0x02000000, size))
+    const shapetbl *shape = currentfont.shape;
+    const bool titleOverride = currentfont.file == fontTitle && shape->width == 256 && shape->height == 128 &&
+        hd_ui_title_glyph(x, y, u, v, width, height, font::tint);
+    if (!titleOverride && FramePresentation::DeferGlyph(sprt, xy, uv, font::tint | 0x02000000, size))
     {
         sprt->tag = getaddr(ot);
         cprim->PrimPtr = reinterpret_cast<char *>(sprt + 1);
@@ -84,7 +88,8 @@ void Font::Blit(sint32 x, sint32 y, void *src, sint32 u, sint32 v, charactertbl 
     sprt->h = (sint16)height;
     sprt->p[0].uv_attr = uv;
     SetSemiTrans(sprt, 1);
-    hd_ui_sprite(sprt);
+    if (!titleOverride)
+        hd_ui_sprite(sprt);
 }
 
 void Font::ComputeColors(sint32 colour, sint32 forecolour, sint32 backcolour, char in_game)

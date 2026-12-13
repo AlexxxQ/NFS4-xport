@@ -112,7 +112,7 @@ static uint32 TVScaledTint(uint32 tint, sint32 scale)
     return (blue << 16) | (green << 8) | red;
 }
 
-void DrawTV(tTVConfig &tv, sint32 picture)
+void DrawTV(tTVConfig &tv, sint32 picture, const HdUiGarageTV *garage)
 {
     FUNCTION_MARKER(0x8002234C, "FRONT.BIN");
     sint32 noiseIndex = randPSX() & 3;
@@ -265,10 +265,13 @@ void DrawTV(tTVConfig &tv, sint32 picture)
         texture->p[3].uv.v = (uint8)(tv.v + tv.vh);
         texture->p[1].attr = tv.tpage;
         texture->p[0].attr = tv.clut;
-        const uint32 imageStart = picture >= 0 ? hd_ui_image_start() : 0;
+        const PSX_RECT tile = {videoX, videoY, videoWidth, videoHeight};
+        const uint32 imageStart = (picture >= 0 || garage != 0) ? hd_ui_image_start() : 0;
         hd_ui_ft4(texture);
         if (picture >= 0)
             hd_ui_tv_tile(imageStart, picture, videoX, videoY, videoWidth, videoHeight, tint);
+        else if (garage != 0)
+            hd_ui_garage_tv_tile(imageStart, *garage, tile, 0, tint, tint);
         if ((tv.flags & 4) != 0)
         {
             uint16 axis = tv.flip_axis;
@@ -305,7 +308,11 @@ void DrawTV(tTVConfig &tv, sint32 picture)
             reflection->p[3].uv.v = (uint8)(tv.v + tv.vh - 1);
             reflection->p[1].attr = tv.tpage;
             reflection->p[0].attr = tv.clut;
+            const uint32 reflectionStart = garage != 0 ? hd_ui_image_start() : 0;
             hd_ui_gt4(reflection);
+            if (garage != 0)
+                hd_ui_garage_tv_tile(reflectionStart, *garage, tile, axis,
+                                      TVScaledTint(tint, 128 - fadeBottom), TVScaledTint(tint, 128 - fadeTop));
         }
     }
 }

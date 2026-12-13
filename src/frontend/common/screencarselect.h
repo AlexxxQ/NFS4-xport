@@ -50,9 +50,10 @@ public:
     sint16 fIconX;
     sint16 fIconY;
     uint32 fUpdated;
+    char fTVPicture[16];
 
     void Initialize(tTVConfig *tvs, tTexture::ShapeInfo *shapes, sint16 firstTV, sint16 numTVs, sint16 *tvOrdering, sint16 flip_axis);
-    void UpdateImages(void);
+    void UpdateImages(const char *picture = 0);
     void SetAvailableText(sint16 textID, sint16 x, sint16 y);
     void SetAvailableIcon(sint16 icon, sint16 numFrames, sint16 x, sint16 y, tTexture::ShapeInfo *iconImages);
     void SetOffset(sint16 x, sint16 y);

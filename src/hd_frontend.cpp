@@ -61,6 +61,7 @@ struct HdFrontendDraw
     sint32 part;
     sint32 bucket;
     bool hdGlass;
+    bool hdBumperAlpha;
     bool foregroundMirror;
 };
 
@@ -889,7 +890,7 @@ static bool hd_frontend_resources(void)
     }
     for (sint32 mirror = 0; mirror < 2; ++mirror)
         for (sint32 depthTest = 0; depthTest < 2; ++depthTest)
-        for (sint32 pass = 0; pass < (depthTest ? MENU_CAR_PASS_COUNT : MENU_CAR_DEPTH_PASS); ++pass)
+        for (sint32 pass = 0; pass < MENU_CAR_PASS_COUNT; ++pass)
             if (menuMaterials[mirror][depthTest][pass] == 0)
             {
                 VID_MATERIAL *material = vid_mat_create();
@@ -1029,7 +1030,7 @@ static bool hd_frontend_car_draws(sint32 index, HdFrontendModel *model, uint32 c
         memcpy(uniforms[6], source->normal, sizeof(source->normal));
         memcpy(uniforms[10], menuMapping, sizeof(menuMapping));
         uniforms[9][3] = 1024.0f / 240;
-        uniforms[11][0] = draw->hdGlass ? 1.0f : 0.0f;
+        uniforms[11][0] = draw->hdGlass || draw->hdBumperAlpha ? 1.0f : 0.0f;
         hd_frontend_reflection_uniforms(&uniforms[11][1], source->reflected);
         for (sint32 effect = 0; effect < (pass < 0 ? 2 : 1); ++effect)
         {
@@ -1037,10 +1038,16 @@ static bool hd_frontend_car_draws(sint32 index, HdFrontendModel *model, uint32 c
                 continue;
             uniforms[5][0] = (float)effect;
             const sint32 first = pass < 0 ? 0 : pass;
-            const sint32 end = pass < 0 ? (draw->hdGlass && effect == 0 ? 1 : MENU_CAR_DEPTH_PASS) : first + 1;
+            const sint32 end = pass < 0 ? ((draw->hdGlass || draw->hdBumperAlpha) && effect == 0 ? 1 : MENU_CAR_DEPTH_PASS) : first + 1;
             for (sint32 blend = first; blend < end; ++blend)
             {
                 vid_pass(menuMaterials[source->mirror[partIndex]][depthTest][blend]);
+                vid_uniforms(&uniforms[0][0], 12);
+                success = vid_submit(part->mesh, 0, draw->first, 3) != 0 && success;
+            }
+            if (pass == MENU_CAR_PAINT_LAYER && effect == 0 && draw->hdBumperAlpha)
+            {
+                vid_pass(menuMaterials[source->mirror[partIndex]][depthTest][MENU_CAR_GLASS_PASS]);
                 vid_uniforms(&uniforms[0][0], 12);
                 success = vid_submit(part->mesh, 0, draw->first, 3) != 0 && success;
             }
@@ -1111,7 +1118,9 @@ static bool hd_frontend_car(sint32 index)
                 && (texture == 4 || texture == 13) && (vertex.tex[1] & 1) != 0 && (source->metadata[texture][3] & 7) != 0;
             hasHdGlass = hasHdGlass || hdGlass;
             const bool foregroundMirror = useInteriorDepth && (partIndex == 43 || partIndex == 44);
-            HdFrontendDraw draw = {first, partIndex, (sint32)((sum * 341) >> 12) + source->sortOffsets[partIndex], hdGlass, foregroundMirror};
+            const bool hdBumperAlpha = (partIndex == 12 || partIndex == 13) && (texture == 17 || texture == 37)
+                && (source->metadata[texture][3] & 7) != 0;
+            HdFrontendDraw draw = {first, partIndex, (sint32)((sum * 341) >> 12) + source->sortOffsets[partIndex], hdGlass, hdBumperAlpha, foregroundMirror};
             menuDraws[count++] = draw;
         }
         ++hd_frontend_parts;

@@ -130,9 +130,25 @@ static const uint8 uiRaceInfoBackgroundSlot = uiTournamentBackgroundSlot + 1;
 static const uint8 uiCarBackgroundSlot = uiRaceInfoBackgroundSlot + 1;
 static const uint8 uiTrophyRoomBackgroundSlot = uiCarBackgroundSlot + 1;
 static const uint8 uiTrophyInfoBackgroundSlot = uiTrophyRoomBackgroundSlot + 1;
-static const uint8 uiTVStart = uiTrophyInfoBackgroundSlot + 1;
+static const uint8 uiTitleFontSlot = uiTrophyInfoBackgroundSlot + 1;
+static const uint8 uiSplitCarBackgroundSlot = uiTitleFontSlot + 1;
+static const uint8 uiAudioBackgroundSlot = uiSplitCarBackgroundSlot + 1;
+static const uint8 uiDisplayBackgroundSlot = uiAudioBackgroundSlot + 1;
+static const uint8 uiControllerBackgroundSlot = uiDisplayBackgroundSlot + 1;
+static const uint8 uiUserBackgroundStart = uiControllerBackgroundSlot + 1;
+static const uint8 uiUserBackgroundCount = 6;
+static const uint8 uiTVStart = uiUserBackgroundStart + uiUserBackgroundCount;
 static const uint8 uiTVPictures = 31;
-static const uint8 uiImageSlots = uiTVStart + uiTVPictures;
+static const uint8 uiGarageTVStart = uiTVStart + uiTVPictures;
+static const uint8 uiGarageTVCount = 64;
+static const uint8 uiImageSlots = uiGarageTVStart + uiGarageTVCount;
+struct HdUiGarageTVSlot
+{
+    char name[8];
+    uint16 width;
+    uint16 height;
+};
+static HdUiGarageTVSlot uiGarageTVSlots[uiGarageTVCount];
 static const sint32 uiTVLeft = 163, uiTVTop = 42, uiTVWidth = 320, uiTVHeight = 168;
 static VID_TEXTURE *uiOverrideTextures[uiImageSlots];
 static VID_MATERIAL *uiOverrideMaterials[uiImageSlots];
@@ -332,12 +348,28 @@ static void hd_ui_load_image(uint8 slot)
 {
     uiOverrideChecked[slot] = true;
     const bool corner = slot == uiCornerSlot;
-    const bool tv = slot >= uiTVStart;
+    const bool garage = slot >= uiGarageTVStart;
+    const bool tv = slot >= uiTVStart && !garage;
     char name[16];
-    if (tv)
+    const bool title = slot == uiTitleFontSlot;
+    if (title)
+        strcpy(name, "ztitle.hft");
+    else if (garage)
+        sprintf(name, "%s.htv", uiGarageTVSlots[slot - uiGarageTVStart].name);
+    else if (tv)
         sprintf(name, "zyvid%02d.htv", sint32(slot - uiTVStart));
     else if (slot == uiCarBackgroundSlot)
         strcpy(name, "zcars.hbg");
+    else if (slot == uiSplitCarBackgroundSlot)
+        strcpy(name, "zcarsb.hbg");
+    else if (slot == uiAudioBackgroundSlot)
+        strcpy(name, "zaudio.hbg");
+    else if (slot == uiDisplayBackgroundSlot)
+        strcpy(name, "zdsply.hbg");
+    else if (slot == uiControllerBackgroundSlot)
+        strcpy(name, "zpctrl.hbg");
+    else if (slot >= uiUserBackgroundStart)
+        sprintf(name, "zuser%d.hbg", sint32(slot - uiUserBackgroundStart));
     else if (slot == uiTrophyRoomBackgroundSlot)
         strcpy(name, "ztrophy.hbg");
     else if (slot == uiTrophyInfoBackgroundSlot)
@@ -362,12 +394,20 @@ static void hd_ui_load_image(uint8 slot)
     VID_TEXTURE *texture = 0;
     if (size >= 12 && fseek(file, 0, SEEK_SET) == 0 &&
         xport_fread(header, 1, sizeof(header), file) == sizeof(header) &&
-        memcmp(header, tv ? "NFS4HTV1" : corner ? "NFS4HUI1" : "NFS4HBG1", 8) == 0)
+        memcmp(header, title ? "NFS4HFT1" : (tv || garage) ? "NFS4HTV1" : corner ? "NFS4HUI1" : "NFS4HBG1", 8) == 0)
     {
         uint32 width = header[8] | (header[9] << 8);
         uint32 height = header[10] | (header[11] << 8);
         bool validSize;
-        if (tv)
+        if (title)
+            validSize = width >= 512 && width <= 2048 && width % 256 == 0 && height == width / 2;
+        else if (garage)
+        {
+            const HdUiGarageTVSlot &bank = uiGarageTVSlots[slot - uiGarageTVStart];
+            const uint32 scale = width / bank.width;
+            validSize = scale >= 2 && scale <= 4 && width == scale * bank.width && height == scale * bank.height;
+        }
+        else if (tv)
         {
             uint32 scale = width / uiTVWidth;
             validSize = scale >= 2 && scale <= 4 && width == scale * uiTVWidth && height == scale * uiTVHeight;
@@ -430,8 +470,9 @@ static void hd_ui_replace_image(uint32 first, uint8 slot, sint32 x, sint32 y,
         const float u = (float)(i & 1), v = (float)(i >> 1);
         command->x[i] = x + u * width;
         command->y[i] = y + v * height;
-        command->u[i] = slot >= uiTVStart ? (command->x[i] - uiTVLeft) / uiTVWidth : u;
-        command->v[i] = slot >= uiTVStart ? (command->y[i] - uiTVTop) / uiTVHeight : v;
+        const bool mainTV = slot >= uiTVStart && slot < uiGarageTVStart;
+        command->u[i] = mainTV ? (command->x[i] - uiTVLeft) / uiTVWidth : u;
+        command->v[i] = mainTV ? (command->y[i] - uiTVTop) / uiTVHeight : v;
         command->color[i] = color;
     }
 }
@@ -492,6 +533,48 @@ void hd_ui_car_background(uint32 first, sint32 fade)
     uiBuild.commands[first].order = first + 1;
 }
 
+void hd_ui_split_car_background(uint32 first, sint32 playerOffset, sint32 fade)
+{
+    // One authored canvas, with independent fade and ordering for each player's panel.
+    const sint32 split = 105;
+    const sint32 height = playerOffset == 0 ? split : 256 - split;
+    hd_ui_replace_image(first, uiSplitCarBackgroundSlot, 0, playerOffset, 512, height, hd_ui_image_fade(fade));
+    if (uiBuild.count != first + 1 || uiBuild.commands[first].kind != 4 ||
+        uiBuild.commands[first].clut != uiSplitCarBackgroundSlot)
+        return;
+    HdUiCommand &panel = uiBuild.commands[first];
+    for (sint32 i = 0; i < 4; ++i)
+        panel.v[i] = panel.y[i] / 256.0f;
+}
+
+void hd_ui_audio_background(uint32 first, sint32 fade)
+{
+    hd_ui_replace_image(first, uiAudioBackgroundSlot, 0, 0, 512, 256, hd_ui_image_fade(fade));
+}
+
+void hd_ui_display_background(uint32 first, sint32 fade)
+{
+    hd_ui_replace_image(first, uiDisplayBackgroundSlot, 0, 0, 512, 256, hd_ui_image_fade(fade));
+}
+
+void hd_ui_controller_background(uint32 first, sint32 fade)
+{
+    hd_ui_replace_image(first, uiControllerBackgroundSlot, 0, 0, 512, 256, hd_ui_image_fade(fade));
+}
+
+void hd_ui_controller_corners(uint32 first)
+{
+    // The HD artwork includes the fixed frame. Keep the original GPU primitives for PS1 fallback.
+    if (hd_ui_image_ready(uiControllerBackgroundSlot))
+        uiBuild.count = first;
+}
+
+void hd_ui_user_background(uint32 first, uint8 language, sint32 fade)
+{
+    if (language < uiUserBackgroundCount)
+        hd_ui_replace_image(first, (uint8)(uiUserBackgroundStart + language), 0, 0, 512, 256, hd_ui_image_fade(fade));
+}
+
 void hd_ui_trophy_room_background(uint32 first, sint32 fade)
 {
     hd_ui_replace_image(first, uiTrophyRoomBackgroundSlot, 0, 0, 512, 256, hd_ui_image_fade(fade));
@@ -521,18 +604,81 @@ void hd_ui_menu_corner(uint32 first, sint32 x, sint32 y, sint32 width, sint32 he
     hd_ui_replace_image(first, uiCornerSlot, x, y, width, height, hd_ui_image_fade(fade));
 }
 
-void hd_ui_tv_tile(uint32 first, sint32 picture, sint32 x, sint32 y, sint32 width, sint32 height, uint32 tint)
+static uint32 hd_ui_tv_color(uint32 tint)
 {
-    if (picture < 0 || picture >= uiTVPictures || x < uiTVLeft || y < uiTVTop ||
-        width <= 0 || height <= 0 || x + width > uiTVLeft + uiTVWidth || y + height > uiTVTop + uiTVHeight)
-        return;
     uint32 color = 0;
     for (uint32 shift = 0; shift < 24; shift += 8)
     {
         uint32 component = ((tint >> shift) & 255) * 2;
         color |= (component > 255 ? 255 : component) << shift;
     }
-    hd_ui_replace_image(first, (uint8)(uiTVStart + picture), x, y, width, height, color);
+    return color;
+}
+
+sint32 hd_ui_garage_tv_slot(const char *name, sint32 width, sint32 height)
+{
+    if (!uiActive || !uiBuild.frontend || !FramePresentation::WantsHd() ||
+        strlen(name) != 7 || width <= 0 || width > 512 || height <= 0 || height > 256)
+        return -1;
+
+    char key[8];
+    for (sint32 i = 0; i < 7; ++i)
+    {
+        char value = name[i];
+        if (value >= 'A' && value <= 'Z')
+            value += 'a' - 'A';
+        if (!((value >= 'a' && value <= 'z') || (value >= '0' && value <= '9')))
+            return -1;
+        key[i] = value;
+    }
+    key[7] = 0;
+    if (key[0] != 'z' || key[1] != 'z' || (key[6] != '1' && key[6] != '2'))
+        return -1;
+
+    for (uint8 i = 0; i < uiGarageTVCount; ++i)
+    {
+        HdUiGarageTVSlot &bank = uiGarageTVSlots[i];
+        if (bank.name[0] == 0)
+        {
+            memcpy(bank.name, key, sizeof(key));
+            bank.width = (uint16)width;
+            bank.height = (uint16)height;
+        }
+        if (strcmp(bank.name, key) == 0)
+        {
+            const uint8 slot = uiGarageTVStart + i;
+            return bank.width == width && bank.height == height && hd_ui_image_ready(slot) ? slot : -1;
+        }
+    }
+    return -1;
+}
+
+void hd_ui_garage_tv_tile(uint32 first, const HdUiGarageTV &image, const PSX_RECT &tile,
+                          sint32 reflectionAxis, uint32 topTint, uint32 bottomTint)
+{
+    const bool reflected = reflectionAxis > 0;
+    const sint32 y = reflected ? 2 * reflectionAxis - tile.y - tile.h : tile.y;
+    hd_ui_replace_image(first, (uint8)image.slot, tile.x, y, tile.w, tile.h, hd_ui_tv_color(topTint));
+    if (uiBuild.count != first + 1 || uiBuild.commands[first].kind != 4 ||
+        uiBuild.commands[first].clut != image.slot)
+        return;
+
+    HdUiCommand &command = uiBuild.commands[first];
+    for (sint32 i = 0; i < 4; ++i)
+    {
+        command.u[i] = (tile.x - image.bounds.x + (i & 1) * tile.w) / (float)image.bounds.w;
+        const sint32 row = reflected ? 1 - (i >> 1) : i >> 1;
+        command.v[i] = (tile.y - image.bounds.y + row * tile.h) / (float)image.bounds.h;
+    }
+    command.color[2] = command.color[3] = hd_ui_tv_color(bottomTint);
+}
+
+void hd_ui_tv_tile(uint32 first, sint32 picture, sint32 x, sint32 y, sint32 width, sint32 height, uint32 tint)
+{
+    if (picture < 0 || picture >= uiTVPictures || x < uiTVLeft || y < uiTVTop ||
+        width <= 0 || height <= 0 || x + width > uiTVLeft + uiTVWidth || y + height > uiTVTop + uiTVHeight)
+        return;
+    hd_ui_replace_image(first, (uint8)(uiTVStart + picture), x, y, width, height, hd_ui_tv_color(tint));
 }
 
 void hd_ui_page(uint16 page)
@@ -661,6 +807,27 @@ bool hd_ui_quad(const uint32 position[4], const uint32 color[4], uint8 code, con
         command->page = (uint16)(texture[1] >> 16);
         command->textured = command->explicitPage = true;
         command->raw = (code & 1) != 0;
+    }
+    return true;
+}
+
+bool hd_ui_title_glyph(sint32 x, sint32 y, sint32 u, sint32 v, sint32 width, sint32 height, uint32 tint)
+{
+    if (width <= 0 || height <= 0 || u < 0 || v < 0 || u + width > 256 || v + height > 128 ||
+        !hd_ui_image_ready(uiTitleFontSlot))
+        return false;
+    HdUiCommand *command = hd_ui_append(4);
+    if (command == 0)
+        return false;
+    command->clut = uiTitleFontSlot;
+    for (sint32 i = 0; i < 4; ++i)
+    {
+        const sint32 dx = (i & 1) * width, dy = (i >> 1) * height;
+        command->x[i] = x + dx;
+        command->y[i] = y + dy;
+        command->u[i] = (u + dx) / 256.0f;
+        command->v[i] = (v + dy) / 128.0f;
+        command->color[i] = tint & 0xFFFFFFU;
     }
     return true;
 }
@@ -1660,6 +1827,7 @@ void hd_ui_release(void)
         uiOverrideTextures[i] = 0;
         uiOverrideChecked[i] = false;
     }
+    memset(uiGarageTVSlots, 0, sizeof(uiGarageTVSlots));
     vid_shader_free(uiOverrideShader);
     uiOverrideShader = 0;
     vid_shader_free(uiShader);

@@ -260,7 +260,7 @@ void FETextRender::Title(sint16 index)
     // The ordering table draws the last submitted glyphs first.
     Font::TextColor(1);
     Font::TextTint(0);
-    Font::TextXY(upstr, x - 2, y + 2);
+    Font::TextXY(upstr, x - 2, y);
     Font::TextColor(gSemiTransText != 0 ? 15 : 1);
     Font::TextTint(color);
 }

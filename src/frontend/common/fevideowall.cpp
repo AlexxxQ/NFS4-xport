@@ -1,4 +1,6 @@
 #include <stddef.h>
+#include <string.h>
+#include "hd_ui.h"
 #include "xport.h"
 #include "eaclib/psx/globals.h"
 #include "frontend/common/fefades.h"
@@ -31,9 +33,10 @@ void tVideoWall::Initialize(tTVConfig *tvs, tTexture::ShapeInfo *shapes, sint16 
     for (sint16 i = 0; i < fNumTVs; ++i)
         fTVs[i].state = tv_StateOff;
     fUpdated = 0;
+    fTVPicture[0] = 0;
 }
 
-void tVideoWall::UpdateImages(void)
+void tVideoWall::UpdateImages(const char *picture)
 {
     FUNCTION_MARKER(0x80036840, "FRONT.BIN");
     for (sint16 i = 0; i < fNumTVs; ++i)
@@ -48,6 +51,12 @@ void tVideoWall::UpdateImages(void)
         }
         if (fValid == 0 || fAvailable == 0)
             fTVs[i].flags |= 0x28;
+    }
+    fTVPicture[0] = 0;
+    if (picture != 0)
+    {
+        strncpy(fTVPicture, picture, sizeof(fTVPicture) - 1);
+        fTVPicture[sizeof(fTVPicture) - 1] = 0;
     }
     fUpdated = 1;
 }
@@ -157,8 +166,26 @@ void tVideoWall::Draw(void)
         }
     }
     if (fUpdated != 0 || fValid == 0 || fAvailable == 0)
+    {
+        HdUiGarageTV image = {{0, 0, 0, 0}, -1};
+        if (fTVPicture[0] != 0 && fNumTVs > 0)
+        {
+            sint16 left = fTVs[0].x, top = fTVs[0].y;
+            sint16 right = left + fTVs[0].w, bottom = top + fTVs[0].h;
+            for (sint16 i = 1; i < fNumTVs; ++i)
+            {
+                const tTVConfig &tile = fTVs[i];
+                if (tile.x < left) left = tile.x;
+                if (tile.y < top) top = tile.y;
+                if (tile.x + tile.w > right) right = tile.x + tile.w;
+                if (tile.y + tile.h > bottom) bottom = tile.y + tile.h;
+            }
+            image.bounds = {left, top, (sint16)(right - left), (sint16)(bottom - top)};
+            image.slot = hd_ui_garage_tv_slot(fTVPicture, image.bounds.w, image.bounds.h);
+        }
         for (sint16 i = 0; i < fNumTVs; ++i)
-            DrawTV(fTVs[i]);
+            DrawTV(fTVs[i], -1, image.slot >= 0 ? &image : 0);
+    }
 }
 
 void tVideoWall::TurnOff(void)
