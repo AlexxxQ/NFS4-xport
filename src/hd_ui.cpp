@@ -135,7 +135,9 @@ static const uint8 uiSplitCarBackgroundSlot = uiTitleFontSlot + 1;
 static const uint8 uiAudioBackgroundSlot = uiSplitCarBackgroundSlot + 1;
 static const uint8 uiDisplayBackgroundSlot = uiAudioBackgroundSlot + 1;
 static const uint8 uiControllerBackgroundSlot = uiDisplayBackgroundSlot + 1;
-static const uint8 uiUserBackgroundStart = uiControllerBackgroundSlot + 1;
+static const uint8 uiStandingsBackgroundSlot = uiControllerBackgroundSlot + 1;
+static const uint8 uiFinalStandingsBackgroundSlot = uiStandingsBackgroundSlot + 1;
+static const uint8 uiUserBackgroundStart = uiFinalStandingsBackgroundSlot + 1;
 static const uint8 uiUserBackgroundCount = 6;
 static const uint8 uiTVStart = uiUserBackgroundStart + uiUserBackgroundCount;
 static const uint8 uiTVPictures = 31;
@@ -368,6 +370,10 @@ static void hd_ui_load_image(uint8 slot)
         strcpy(name, "zdsply.hbg");
     else if (slot == uiControllerBackgroundSlot)
         strcpy(name, "zpctrl.hbg");
+    else if (slot == uiStandingsBackgroundSlot)
+        strcpy(name, "ztrnstd.hbg");
+    else if (slot == uiFinalStandingsBackgroundSlot)
+        strcpy(name, "ztrnst1.hbg");
     else if (slot >= uiUserBackgroundStart)
         sprintf(name, "zuser%d.hbg", sint32(slot - uiUserBackgroundStart));
     else if (slot == uiTrophyRoomBackgroundSlot)
@@ -498,6 +504,12 @@ void hd_ui_track_background(uint32 first, sint32 fade)
 void hd_ui_records_background(uint32 first, sint32 fade)
 {
     hd_ui_replace_image(first, uiRecordsBackgroundSlot, 0, 0, 512, 256, hd_ui_image_fade(fade));
+}
+
+void hd_ui_standings_background(uint32 first, sint32 fade, bool finalStandings)
+{
+    const uint8 slot = finalStandings ? uiFinalStandingsBackgroundSlot : uiStandingsBackgroundSlot;
+    hd_ui_replace_image(first, slot, 0, 0, 512, 256, hd_ui_image_fade(fade));
 }
 
 void hd_ui_tournament_background(uint32 first, sint32 fade)

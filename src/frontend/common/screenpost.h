@@ -21,6 +21,9 @@ public:
     sint32 gotmoney, gotbonus, gotbilled;
     sint32 fDrawMoney, fCountedDown, fStartCountdownNOW;
     sint32 fCountSpeed;
+
+protected:
+    void DrawStandingsBackdrop(void);
 };
 
 class tScreenTournamentStandings3item : public tScreenTournamentStandings

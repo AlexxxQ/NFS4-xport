@@ -258,6 +258,32 @@ struct HdViewPose
 };
 
 struct VID_TEXTURE;
+struct VID_MATERIAL;
+
+struct HdCarAtlasPage
+{
+    uint8 *pixels;
+    uint16 size;
+};
+
+struct HdCarAtlas
+{
+    VID_TEXTURE *texture;
+    const HdCarAtlasPage *pages[54];
+    uint32 count;
+    uint32 size;
+};
+
+bool hd_car_prepare_atlas(HdCarAtlas &atlas, const HdCarAtlasPage *const *pages, uint16 *mapping, uint32 count);
+bool hd_car_bind_atlas(VID_MATERIAL *&material, VID_TEXTURE *atlas);
+
+#define HD_CAR_ATLAS_GLSL \
+    "vec4 hdCarAtlasSample(vec2 uv,vec2 preciseUV,bool exactHD,ivec4 region,uint flags){" \
+    "float size=(flags&32768u)!=0u?1024.0:512.0;float scale=size/256.0;" \
+    "vec2 p=exactHD?preciseUV*size:uv*scale+vec2(0.5);" \
+    "if(!exactHD&&region.z>0&&region.w>0)p=clamp(p,vec2(region.xy)*scale+vec2(0.5),vec2(region.xy+region.zw)*scale-vec2(0.5));" \
+    "p=clamp(p,vec2(0.5),vec2(size-0.5));return texture(uAux4,vec3(p/vec2(textureSize(uAux4,0).xy),float((flags>>8)&63u)));}"
+
 void hd_capture_transform(const float source[3][4], HdRenderTransform *result);
 void hd_mix_transform(const float from[3][4], const float to[3][4], const HdRenderTransform *a, const HdRenderTransform *b, float phase, float result[3][4]);
 
@@ -295,7 +321,7 @@ void hd_capture_pause(void);
 void hd_og_presented(void);
 bool hd_pause_preview(void);
 bool hd_car_pose(sint32 slot, float phase, MATRIXF *matrix);
-const uint8 *hd_car_highres_pixels(sint32 type, sint32 country, sint32 variant, sint32 texture, uint8 *source, uint8 *color);
+const HdCarAtlasPage *hd_car_highres_page(sint32 type, sint32 country, sint32 variant, sint32 texture, uint8 &source, uint8 &color);
 bool hd_view_pose(sint32 player, float phase, MATRIXF *matrix, HdViewPose *view);
 
 #endif

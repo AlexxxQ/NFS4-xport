@@ -1,7 +1,9 @@
 #include <limits.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <string.h>
 #include "xport.h"
+#include "hd_ui.h"
 #include "eaclib/psx/globals.h"
 #include "frontend/common/fefades.h"
 #include "frontend/common/femenudefs.h"
@@ -273,7 +275,14 @@ void tScreenTournamentStandings::DrawBackground(void)
     sint32 moneyY = TextSys::WordY(789);
     sint32 total = (((moneyFinal - moneyAwarded) + moneyDamage) - moneyBonus);
     DrawMoney(moneyX, moneyY, 9, total, colf, colb);
+    DrawStandingsBackdrop();
+}
+
+void tScreenTournamentStandings::DrawStandingsBackdrop(void)
+{
+    const uint32 first = hd_ui_image_start();
     DrawBackgroundImage(10, 29, gCurrentShapes, 0);
+    hd_ui_standings_background(first, fScreenFadeVal, strcmp(fPermShapes.fFilename, "zTrnSt1") == 0);
 }
 
 void tScreenPinkSlipStandings::DrawBackground(void)
@@ -341,5 +350,5 @@ void tScreenPinkSlipStandings::DrawBackground(void)
     glintY = TextSys::WordY(764);
     DrawShapeExtended(40, 0, lbx - tt, glintY + 1, fScreenFadeVal, 1, 0);
     DrawShapeExtended(39, 0x400, 0, -1, fScreenFadeVal, 0, &drawflags);
-    DrawBackgroundImage(10, 29, gCurrentShapes, 0);
+    DrawStandingsBackdrop();
 }

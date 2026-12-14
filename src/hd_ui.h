@@ -49,6 +49,7 @@ uint32 hd_ui_image_start(void);
 void hd_ui_main_background(uint32 first, uint8 language, sint32 fade);
 void hd_ui_track_background(uint32 first, sint32 fade);
 void hd_ui_records_background(uint32 first, sint32 fade);
+void hd_ui_standings_background(uint32 first, sint32 fade, bool finalStandings);
 void hd_ui_tournament_background(uint32 first, sint32 fade);
 void hd_ui_race_info_background(uint32 first, sint32 fade);
 void hd_ui_car_background(uint32 first, sint32 fade);

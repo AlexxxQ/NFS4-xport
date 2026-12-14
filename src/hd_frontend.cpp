@@ -50,7 +50,7 @@ struct HdFrontendPass
     float y;
     uint32 color;
     uint32 environment[2];
-    const uint8 *highResPixels[6];
+    const HdCarAtlasPage *highResPages[6];
     bool valid;
     bool reflected;
 };
@@ -140,8 +140,7 @@ static sint32 menuX;
 static sint32 menuY;
 static VID_SHADER *menuShader;
 static VID_TEXTURE *menuMetadata;
-static VID_TEXTURE *menuHighResTextures;
-static const uint8 *menuHighResSource[4][6];
+static HdCarAtlas menuAtlas;
 static VID_MATERIAL *menuMaterials[2][2][MENU_CAR_PASS_COUNT];
 static VID_SHADER *backdropShader;
 static VID_TEXTURE *backdropShadowTexture;
@@ -385,10 +384,10 @@ void hd_frontend_capture(Car::tObj *car, const Draw::CarCache *state, const Tran
         pass->metadata[141 + i][0] = (uint16)DrawC::gOverlay[i];
         uint8 source = 255;
         uint8 color = 255;
-        const uint8 *pixels = hd_car_highres_pixels(type, country, variant, i, &source, &color);
-        if (pixels != 0 && source < 6)
+        const HdCarAtlasPage *page = hd_car_highres_page(type, country, variant, i, source, color);
+        if (page != 0)
         {
-            pass->highResPixels[source] = pixels;
+            pass->highResPages[source] = page;
             if ((color >= 16 || color == car->render.colorIndex) &&
                 !hd_z3_uses_stripe_palette(type, i, car->render.upgradeFlags))
                 pass->metadata[i][3] = (uint16)((source + 1) | (hd_z3_wheel_upgrade(type, i, car->render.upgradeFlags) ? 32 : 0));
@@ -812,11 +811,11 @@ static const char menuVertex[] = "layout(location=0)in vec4 aPos;layout(location
                                  "bool frontLightUV=(aTex.w&32768u)!=0u&&mode==8u&&index==38u&&(aTex.y&1u)==0u;"
                                  "vMenuUV16=uv16||signalUV||frontLightUV||(housingUV&&index==29u)?1u:0u;ivec2 hdOffset=offset;if(signalUV&&hdOffset.y>=128)hdOffset.y-=256;"
                                  "vHDUV=(vMenuUV16!=0u)?(aUV+vec2(hdOffset))/256.0:vec2(0.0);"
-                                 "vUV=uv16?mod(aUV*(255.0/256.0)+vec2(offset),256.0)+vec2(0.5):vec2(uvec2(ivec2((aTex.w&32768u)!=0u?round(aUV*(255.0/256.0)):aUV)+offset)&uvec2(255u))+vec2(0.5);vColor=vec4(mode==8u&&(flags&128u)!=0u?vec3(128.0/255.0):uDraw[4].rgb,1.0);vMenuTex=uvec4(info.xy,mode==0u?((uint(uDraw[4].w)&2u)!=0u?aTex.y&1u:0u):(mode&8u)!=0u?aTex.y&1u:0u,index<settings.z?1u:0u);uint hdPage=info.w&7u;if(hdPage>0u&&hdPage<=6u)vMenuTex.w|=2u|(hdPage<<2)|(info.w&32u);vRegion=index<settings.z?ivec4(meta(198u+index)):ivec4(0);\n"
+                                 "vUV=uv16?mod(aUV*(255.0/256.0)+vec2(offset),256.0)+vec2(0.5):vec2(uvec2(ivec2((aTex.w&32768u)!=0u?round(aUV*(255.0/256.0)):aUV)+offset)&uvec2(255u))+vec2(0.5);vColor=vec4(mode==8u&&(flags&128u)!=0u?vec3(128.0/255.0):uDraw[4].rgb,1.0);vMenuTex=uvec4(info.xy,mode==0u?((uint(uDraw[4].w)&2u)!=0u?aTex.y&1u:0u):(mode&8u)!=0u?aTex.y&1u:0u,index<settings.z?1u:0u);uint hdPage=info.w&7u;if(hdPage>0u&&hdPage<=6u)vMenuTex.w|=2u|(hdPage<<2)|(info.w&0xff20u);vRegion=index<settings.z?ivec4(meta(198u+index)):ivec4(0);\n"
                                  "vMenuNormal=aN.xyz;vMenuFacet=aTex.y;\n"
                                  "vDepth=c.z;vFog=vec2(0.0);gl_Position=vec4(c.x*uDraw[3].x+c.z*uDraw[3].y,c.z*uDraw[3].z-c.y*uDraw[9].w,1.0000305*c.z-2.0000305,c.z);vReflectionClip=gl_Position.yw;gl_Position.xy=gl_Position.xy*uDraw[10].xy+gl_Position.w*uDraw[10].zw;}\n";
 
-static const char menuFragment[] = "flat in uvec4 vMenuTex;flat in ivec4 vRegion;flat in uint vMenuUV16;in vec2 vHDUV;in vec2 vReflectionClip;smooth in vec3 vMenuNormal;flat in uint vMenuFacet;uniform vec4 uDraw[12];uniform highp usampler2D uAux0;uniform highp sampler2DArray uAux4;\n" VID_PSX_SAMPLING_GLSL HD_VRAM_WORD_GLSL HD_PSX_COLOR_GLSL HD_WHEEL_UPGRADE_GLSL HD_FRONTEND_REFLECTION_GLSL "uvec4 menuMeta(uint id){return texelFetch(uAux0,ivec2(int(id),int(uDraw[3].w)),0);}\n"
+static const char menuFragment[] = "flat in uvec4 vMenuTex;flat in ivec4 vRegion;flat in uint vMenuUV16;in vec2 vHDUV;in vec2 vReflectionClip;smooth in vec3 vMenuNormal;flat in uint vMenuFacet;uniform vec4 uDraw[12];uniform highp usampler2D uAux0;uniform highp sampler2DArray uAux4;\n" VID_PSX_SAMPLING_GLSL HD_VRAM_WORD_GLSL HD_PSX_COLOR_GLSL HD_WHEEL_UPGRADE_GLSL HD_CAR_ATLAS_GLSL HD_FRONTEND_REFLECTION_GLSL "uvec4 menuMeta(uint id){return texelFetch(uAux0,ivec2(int(id),int(uDraw[3].w)),0);}\n"
                                    "void main(){vec2 uv=vUV;vec3 tint=vColor.rgb;uvec4 tex=vMenuTex;ivec4 region=vRegion;if(uDraw[5].x>0.5){vec3 n=vec3(dot(uDraw[6].xyz,vMenuNormal),dot(uDraw[7].xyz,vMenuNormal),dot(uDraw[8].xyz,vMenuNormal));uvec4 e=menuMeta(193u);"
                                    "uv=vec2(n.x,abs(n.z))+vec2(e.z+64u,e.w)+vec2(0.5);region=ivec4(menuMeta(195u));"
                                    "if(region.z>0&&region.w>0)uv=clamp(uv,vec2(region.xy)+vec2(0.5),vec2(region.xy+region.zw)-vec2(0.5));else uv=mod(uv-vec2(0.5),vec2(256.0))+vec2(0.5);"
@@ -825,7 +824,7 @@ static const char menuFragment[] = "flat in uvec4 vMenuTex;flat in ivec4 vRegion
                                    "if(pass==6u&&!glass&&semi&&stp)discard;"
                                    "if(pass<6u&&!glass){if(pass==0u){if(semi)discard;}else if(pass==1u){if(!semi||stp)discard;}else{if(!semi||!stp||((tex.y>>5)&3u)!=pass-2u)discard;}}\n"
                                    "uint alphaClass=pass==6u?(semi?1u:0u):pass==0u?0u:pass==1u?1u:2u;"
-                                   "vec4 color=hdPsxColor(uv,tex.y,tex.x,region,alphaClass,word);if((tex.w&2u)!=0u){bool exactHD=vMenuUV16!=0u&&uDraw[5].x<=0.5;vec2 p=exactHD?vHDUV*512.0:uv*2.0+vec2(0.5);if(!exactHD&&region.z>0&&region.w>0)p=clamp(p,vec2(region.xy)*2.0+vec2(0.5),vec2(region.xy+region.zw)*2.0-vec2(0.5));float layer=uDraw[3].w*6.0+float(((tex.w>>2)&7u)-1u);vec3 palette=color.rgb;color=texture(uAux4,vec3(p/512.0,layer));if((tex.w&32u)!=0u)color.rgb=hdWheelUpgrade(color.rgb,palette);}"
+                                   "vec4 color=hdPsxColor(uv,tex.y,tex.x,region,alphaClass,word);if((tex.w&2u)!=0u){vec3 palette=color.rgb;color=hdCarAtlasSample(uv,vHDUV,vMenuUV16!=0u&&uDraw[5].x<=0.5,region,tex.w);if((tex.w&32u)!=0u)color.rgb=hdWheelUpgrade(color.rgb,palette);}"
                                    "if(color.a==0.0)discard;if(pass==7u){if(!glass||color.a>=0.999)discard;}else if(glass&&color.a<0.999)discard;"
                                    "if(pass==6u){outColor=vec4(0.0);return;}"
                                    "outColor=vec4(clamp(color.rgb*tint*(255.0/128.0),0.0,1.0)*menuReflectionLight(vReflectionClip,uDraw[11].yzw),pass==7u?color.a:uParams[0].y);}\n";
@@ -844,53 +843,44 @@ static bool hd_frontend_resources(void)
         menuMetadata = vid_tex_create_fmt(256, 4, VID_RGBA16UI);
         menuUploadRevision = ~menuRevision;
     }
-    if (menuHighResTextures == 0)
-    {
-        menuHighResTextures = vid_tex_create_array(512, 512, 24);
-        if (menuHighResTextures != 0)
-            vid_tex_commit(menuHighResTextures);
-    }
-    if (menuShader == 0 || menuMetadata == 0 || menuHighResTextures == 0)
+    if (menuShader == 0 || menuMetadata == 0)
         return false;
-    if (menuUploadRevision != menuRevision || menuUploadSampling != hd_texture_filtering_enabled)
+    if (menuUploadRevision != menuRevision || menuUploadSampling != hd_texture_filtering_enabled || menuAtlas.texture == 0)
     {
+        const HdCarAtlasPage *pages[24] = {};
+        uint16 mapping[24];
+        for (sint32 i = 0; i < menuCompleteCount; ++i)
+            memcpy(pages + i * 6, menuComplete[i].highResPages, sizeof(menuComplete[i].highResPages));
+        if (!hd_car_prepare_atlas(menuAtlas, pages, mapping, 24))
+            return false;
         uint16 *data = (uint16 *)vid_tex_data(menuMetadata);
-        uint8 *atlas = vid_tex_data(menuHighResTextures);
-        bool atlasChanged = false;
         for (sint32 i = 0; i < menuCompleteCount; ++i)
         {
-            memcpy(data + i * 256 * 4, menuComplete[i].metadata, sizeof(menuComplete[i].metadata));
+            uint16 *row = data + i * 256 * 4;
+            memcpy(row, menuComplete[i].metadata, sizeof(menuComplete[i].metadata));
+            for (sint32 id = 0; id < 51; ++id)
+            {
+                uint16 &flags = row[id * 4 + 3];
+                const uint16 source = flags & 7;
+                if (source != 0)
+                    flags |= mapping[i * 6 + source - 1];
+            }
             if ((hd_texture_filtering_enabled & HD_FILTER_FRONTEND_CAR) == 0)
             {
                 memset(data + (i * 256 + 198) * 4, 0, 51 * 4 * sizeof(*data));
                 memset(data + (i * 256 + 195) * 4, 0, 4 * sizeof(*data));
             }
         }
-        for (sint32 i = 0; i < 4; ++i)
-        {
-            for (sint32 page = 0; page < 6; ++page)
-            {
-                const uint8 *source = i < menuCompleteCount ? menuComplete[i].highResPixels[page] : 0;
-                if (source == menuHighResSource[i][page])
-                    continue;
-                uint8 *layer = atlas + (size_t)(i * 6 + page) * 512 * 512 * 4;
-                if (source != 0)
-                    memcpy(layer, source, 512 * 512 * 4);
-                else
-                    memset(layer, 0, 512 * 512 * 4);
-                menuHighResSource[i][page] = source;
-                atlasChanged = true;
-            }
-        }
         vid_tex_commit(menuMetadata);
-        if (atlasChanged)
-            vid_tex_commit(menuHighResTextures);
         menuUploadRevision = menuRevision;
         menuUploadSampling = hd_texture_filtering_enabled;
     }
     for (sint32 mirror = 0; mirror < 2; ++mirror)
         for (sint32 depthTest = 0; depthTest < 2; ++depthTest)
         for (sint32 pass = 0; pass < MENU_CAR_PASS_COUNT; ++pass)
+        {
+            if (!hd_car_bind_atlas(menuMaterials[mirror][depthTest][pass], menuAtlas.texture))
+                return false;
             if (menuMaterials[mirror][depthTest][pass] == 0)
             {
                 VID_MATERIAL *material = vid_mat_create();
@@ -900,7 +890,7 @@ static bool hd_frontend_resources(void)
                 VID_MATERIAL_DATA *data = vid_mat_data(material);
                 data->texture = vram;
                 data->aux[0] = menuMetadata;
-                data->aux[4] = menuHighResTextures;
+                data->aux[4] = menuAtlas.texture;
                 data->aux_filter[4] = VID_FILTER_LINEAR;
                 data->shader = menuShader;
                 data->params[0] = (float)pass;
@@ -912,6 +902,7 @@ static bool hd_frontend_resources(void)
                 data->depth_write = pass == MENU_CAR_DEPTH_PASS;
                 vid_mat_commit(material);
             }
+        }
     return true;
 }
 
@@ -1301,11 +1292,10 @@ void hd_frontend_release(void)
             menuMaterials[mirror][depthTest][pass] = 0;
         }
     vid_tex_free(menuMetadata);
-    vid_tex_free(menuHighResTextures);
+    vid_tex_free(menuAtlas.texture);
     vid_shader_free(menuShader);
     menuMetadata = 0;
-    menuHighResTextures = 0;
-    memset(menuHighResSource, 0, sizeof(menuHighResSource));
+    memset(&menuAtlas, 0, sizeof(menuAtlas));
     menuShader = 0;
     for (sint32 i = 0; i < 4; ++i)
         for (sint32 kind = 0; kind < 3; ++kind)

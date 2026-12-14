@@ -1101,11 +1101,10 @@ struct HdCarModel
     uint64 casterGeneration;
     HdWorldChunk casterBounds;
     bool casterReady;
-    uint8 *highResPixels[6];
+    const HdCarAtlasPage *highResPages[6];
     uint8 highResSource[51];
     uint8 highResColor[51];
     bool highResReady;
-    bool highResDirty;
     VID_INDEX *opaqueIndices[8][2];
     uint32 opaqueCounts[8][2];
     uint32 translucentStarts[8][2];
@@ -1261,10 +1260,11 @@ uint32 hd_cube_captures;
 uint32 hd_cube_car_draws;
 uint32 hd_dynamic_reflections_enabled = 1;
 static VID_TEXTURE *carMaterials;
-static VID_TEXTURE *carHighResTextures;
+static HdCarAtlas carAtlas;
+static uint16 carAtlasMapping[54];
 struct HdCarTextureCacheEntry
 {
-    uint8 *pixels[6];
+    HdCarAtlasPage pages[6];
     uint8 textureSource[51];
     uint8 textureColor[51];
     bool attempted;
@@ -1556,16 +1556,14 @@ static void hd_release_car(HdCarModel *car)
         for (sint32 detail = 0; detail < 4; ++detail)
             free(car->parts[part].renderSurfaces[detail]);
     }
-    for (sint32 page = 0; page < 6; ++page)
-        free(car->highResPixels[page]);
     memset(car, 0, sizeof(*car));
 }
 
 #if defined(_WIN32)
-static uint8 *hd_car_decode_png(const uint8 *bytes, sint32 size)
+static void hd_car_decode_png(const uint8 *bytes, sint32 size, HdCarAtlasPage &page)
 {
     if (bytes == 0 || size <= 0)
-        return 0;
+        return;
     HRESULT initResult = CoInitializeEx(0, COINIT_APARTMENTTHREADED);
     bool uninitialize = SUCCEEDED(initResult);
     IWICImagingFactory *factory = 0;
@@ -1584,16 +1582,20 @@ static uint8 *hd_car_decode_png(const uint8 *bytes, sint32 size)
             SUCCEEDED(decoder->GetFrame(0, &frame)))
         {
             UINT width = 0, height = 0;
-            if (SUCCEEDED(frame->GetSize(&width, &height)) && width == 512 && height == 512 &&
+            if (SUCCEEDED(frame->GetSize(&width, &height)) && width == height && (width == 512 || width == 1024) &&
                 SUCCEEDED(factory->CreateFormatConverter(&converter)) &&
                 SUCCEEDED(converter->Initialize(frame, GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, 0, 0.0, WICBitmapPaletteTypeCustom)))
             {
-                pixels = (uint8 *)malloc(512 * 512 * 4);
-                if (pixels == 0 || FAILED(converter->CopyPixels(0, 512 * 4, 512 * 512 * 4, pixels)))
+                const UINT stride = width * 4;
+                const UINT length = stride * height;
+                pixels = (uint8 *)malloc(length);
+                if (pixels != 0 && SUCCEEDED(converter->CopyPixels(0, stride, length, pixels)))
                 {
-                    free(pixels);
-                    pixels = 0;
+                    page.pixels = pixels;
+                    page.size = (uint16)width;
                 }
+                else
+                    free(pixels);
             }
         }
     }
@@ -1603,15 +1605,14 @@ static uint8 *hd_car_decode_png(const uint8 *bytes, sint32 size)
     if (stream != 0) stream->Release();
     if (factory != 0) factory->Release();
     if (uninitialize) CoUninitialize();
-    return pixels;
 }
 #endif
 
-static uint8 *hd_car_load_embedded_png(sint32 type, sint32 country, sint32 variant)
+static void hd_car_load_embedded_png(sint32 type, sint32 country, sint32 variant)
 {
 #if defined(_WIN32)
     if (type < 0 || type >= 50 || Paths_Paths[24] == 0)
-        return 0;
+        return;
     char name[32] = {0};
     char root[32] = {0};
     char path[260] = {0};
@@ -1628,17 +1629,17 @@ static uint8 *hd_car_load_embedded_png(sint32 type, sint32 country, sint32 varia
     }
     sprintf(path, "%s%s.viv", Paths_Paths[24], name);
     if (filesize(path) <= 0)
-        return 0;
+        return;
     // Keep the archive outside the game's limited managed-memory pool. The
     // main car loader and this HD-page reader may both need a large VIV at once.
     sint32 archiveSize = filesize(path);
     char *archive = archiveSize > 0 ? (char *)malloc(archiveSize) : 0;
     if (archive == 0)
-        return 0;
+        return;
     if (loadfileatadr(path, archive) == 0)
     {
         free(archive);
-        return 0;
+        return;
     }
     HdCarTextureCacheEntry *cache = &carTextureCache[type][country][variant];
     memset(cache->textureSource, 255, sizeof(cache->textureSource));
@@ -1666,26 +1667,22 @@ static uint8 *hd_car_load_embedded_png(sint32 type, sint32 country, sint32 varia
         sint32 pngOffset = 0;
         char *pngEntry = locatebigentry(archive, member, 0, &pngOffset, &pngSize);
         if (pngEntry != 0 && pngSize > 0)
-            cache->pixels[page] = hd_car_decode_png((const uint8 *)(archive + pngOffset), pngSize);
-        if (cache->pixels[page] == 0)
+            hd_car_decode_png((const uint8 *)(archive + pngOffset), pngSize, cache->pages[page]);
+        if (cache->pages[page].pixels == 0)
             for (sint32 texture = 0; texture < 51; ++texture)
                 if (cache->textureSource[texture] == page)
                     cache->textureSource[texture] = 255;
     }
     free(archive);
-    return 0;
 #else
     (void)type; (void)country; (void)variant;
-    return 0;
 #endif
 }
 
-const uint8 *hd_car_highres_pixels(sint32 type, sint32 country, sint32 variant, sint32 texture, uint8 *source, uint8 *color)
+const HdCarAtlasPage *hd_car_highres_page(sint32 type, sint32 country, sint32 variant, sint32 texture, uint8 &source, uint8 &color)
 {
-    if (source != 0)
-        *source = 255;
-    if (color != 0)
-        *color = 255;
+    source = 255;
+    color = 255;
     if (type < 0 || type >= 50 || country < 0 || country >= 2 || variant < 0 || variant >= 3 || texture < 0 || texture >= 51)
         return 0;
     HdCarTextureCacheEntry *entry = &carTextureCache[type][country][variant];
@@ -1695,13 +1692,11 @@ const uint8 *hd_car_highres_pixels(sint32 type, sint32 country, sint32 variant, 
         hd_car_load_embedded_png(type, country, variant);
     }
     uint8 page = entry->textureSource[texture];
-    if (page >= 6 || entry->pixels[page] == 0)
+    if (page >= 6 || entry->pages[page].pixels == 0)
         return 0;
-    if (source != 0)
-        *source = page;
-    if (color != 0)
-        *color = entry->textureColor[texture];
-    return entry->pixels[page];
+    source = page;
+    color = entry->textureColor[texture];
+    return entry->pages + page;
 }
 
 static void hd_car_load_high_res(HdCarModel *model, sint32 type, sint32 country, sint32 variant)
@@ -1712,7 +1707,6 @@ static void hd_car_load_high_res(HdCarModel *model, sint32 type, sint32 country,
     if (type < 0 || type >= 50 || country < 0 || country >= 2 || variant < 0 || variant >= 3)
     {
         model->highResReady = false;
-        model->highResDirty = true;
         return;
     }
     HdCarTextureCacheEntry *entry = &carTextureCache[type][country][variant];
@@ -1723,16 +1717,81 @@ static void hd_car_load_high_res(HdCarModel *model, sint32 type, sint32 country,
     }
     memcpy(model->highResSource, entry->textureSource, sizeof(model->highResSource));
     memcpy(model->highResColor, entry->textureColor, sizeof(model->highResColor));
+    model->highResReady = false;
     for (sint32 page = 0; page < 6; ++page)
     {
-        if (entry->pixels[page] == 0)
-            continue;
-        model->highResPixels[page] = (uint8 *)malloc(512 * 512 * 4);
-        if (model->highResPixels[page] != 0)
-            memcpy(model->highResPixels[page], entry->pixels[page], 512 * 512 * 4);
+        model->highResPages[page] = entry->pages[page].pixels != 0 ? entry->pages + page : 0;
+        model->highResReady |= model->highResPages[page] != 0;
     }
-    model->highResReady = model->highResPixels[0] || model->highResPixels[1] || model->highResPixels[2] || model->highResPixels[3] || model->highResPixels[4] || model->highResPixels[5];
-    model->highResDirty = true;
+}
+
+bool hd_car_prepare_atlas(HdCarAtlas &atlas, const HdCarAtlasPage *const *pages, uint16 *mapping, uint32 count)
+{
+    const HdCarAtlasPage *unique[54] = {};
+    uint32 used = 0;
+    uint32 size = 1;
+    for (uint32 i = 0; i < count; ++i)
+    {
+        const HdCarAtlasPage *page = pages[i];
+        mapping[i] = 0;
+        if (page == 0)
+            continue;
+        uint32 layer = 0;
+        while (layer < used && unique[layer] != page)
+            ++layer;
+        if (layer == used)
+            unique[used++] = page;
+        if (page->size > size)
+            size = page->size;
+        // The metadata's upper byte stores the GPU layer and original page size.
+        mapping[i] = (uint16)((layer << 8) | (page->size == 1024 ? 0x8000 : 0));
+    }
+    const bool recreate = atlas.texture == 0 || size != atlas.size || used != atlas.count;
+    if (!recreate && memcmp(atlas.pages, unique, used * sizeof(*unique)) == 0)
+        return true;
+    VID_TEXTURE *texture = recreate ? vid_tex_create_array(size, size, used != 0 ? used : 1) : atlas.texture;
+    if (texture == 0)
+        return false;
+    const size_t stride = size * 4;
+    uint8 *pixels = vid_tex_data(texture);
+    for (uint32 layer = 0; layer < used; ++layer)
+    {
+        const HdCarAtlasPage *page = unique[layer];
+        uint8 *dest = pixels + layer * size * stride;
+        const size_t rowBytes = page->size * 4;
+        if (page->size == size)
+            memcpy(dest, page->pixels, size * stride);
+        else
+            for (uint32 y = 0; y < page->size; ++y)
+                memcpy(dest + y * stride, page->pixels + y * rowBytes, rowBytes);
+    }
+    vid_tex_commit(texture);
+    if (recreate)
+    {
+        vid_tex_free(atlas.texture);
+        atlas.texture = texture;
+    }
+    memcpy(atlas.pages, unique, used * sizeof(*unique));
+    atlas.count = used;
+    atlas.size = size;
+    return true;
+}
+
+bool hd_car_bind_atlas(VID_MATERIAL *&material, VID_TEXTURE *atlas)
+{
+    if (material == 0 || vid_mat_read(material)->aux[4] == atlas)
+        return true;
+    // Keep the old binding alive for draw commands that already hold it.
+    VID_MATERIAL *replacement = vid_mat_create();
+    if (replacement == 0)
+        return false;
+    VID_MATERIAL_DATA *data = vid_mat_data(replacement);
+    *data = *vid_mat_read(material);
+    data->aux[4] = atlas;
+    vid_mat_commit(replacement);
+    vid_mat_free(material);
+    material = replacement;
+    return true;
 }
 
 static void hd_hold_cars(void)
@@ -2273,7 +2332,7 @@ static void hd_free(void)
         for (sint32 country = 0; country < 2; ++country)
             for (sint32 variant = 0; variant < 3; ++variant)
                 for (sint32 page = 0; page < 6; ++page)
-                    free(carTextureCache[type][country][variant].pixels[page]);
+                    free(carTextureCache[type][country][variant].pages[page].pixels);
     memset(carTextureCache, 0, sizeof(carTextureCache));
     hd_ui_release();
     Flare::ResetTrackEffects();
@@ -2293,8 +2352,8 @@ static void hd_free(void)
     lensMesh = 0;
     vid_tex_free(carMaterials);
     carMaterials = 0;
-    vid_tex_free(carHighResTextures);
-    carHighResTextures = 0;
+    vid_tex_free(carAtlas.texture);
+    memset(&carAtlas, 0, sizeof(carAtlas));
     for (sint32 orientation = 0; orientation < 2; ++orientation)
     {
         for (sint32 effect = 0; effect < 5; ++effect)
@@ -4187,7 +4246,7 @@ static const char carVertex[] = "layout(location=0) in vec4 aPos; layout(locatio
                                 "vUV=uv16?mod(aUV*(255.0/256.0)+offset,256.0)+vec2(0.5):vec2(uvec2(((aTex.w&32768u)!=0u?round(aUV*(255.0/256.0)):aUV)+offset)&uvec2(255u))+vec2(0.5);vColor=vec4(mode==8u&&(flags&128u)!=0u?vec3(128.0/255.0):uDraw[5].rgb,1.0);\n"
                                 "uint semi=mode==0u?(aTex.z&2u)!=0u?aTex.y&1u:0u:(mode&8u)!=0u?aTex.y&1u:0u;\n"
                                 "if(uDraw[6].w>0.5&&mode==0u)semi=0u;vReflective=(aTex.z&1u)!=0u&&(info.z&3u)==0u?1.0:0.0;vLocalNormal=localNormal;vEnvironmentNormal=aN.xyz;vCarFlags=uvec3(mode,flags,aTex.y);\n"
-                                "vDepth=c.z;vFog=vec2(0.0);vAtmospherePosition=c;vCarTex=uvec4(info.xy,semi,index<settings.z?1u:0u);uint hdPage=info.w&7u;if(hdPage>0u&&hdPage<=6u)vCarTex.w|=2u|(hdPage<<2)|(info.w&32u)|(wheelShadowUV?64u:0u)|((partTransform==12u||partTransform==13u)&&(index==17u||index==37u)&&mode==0u?128u:0u);vRegion=index<settings.z?ivec4(meta(198u+index)):ivec4(0);\n"
+                                "vDepth=c.z;vFog=vec2(0.0);vAtmospherePosition=c;vCarTex=uvec4(info.xy,semi,index<settings.z?1u:0u);uint hdPage=info.w&7u;if(hdPage>0u&&hdPage<=6u)vCarTex.w|=2u|(hdPage<<2)|(info.w&0xff20u)|(wheelShadowUV?64u:0u)|((partTransform==12u||partTransform==13u)&&(index==17u||index==37u)&&mode==0u?128u:0u);vRegion=index<settings.z?ivec4(meta(198u+index)):ivec4(0);\n"
                                 "if(uDraw[6].x>2.5){uvec4 map=meta(197u);vUV=aUV+vec2(0.5);vColor=aColor/255.0;vCarTex=uvec4(map.xy,2u,1u); }\n"
                                 "float decal=uDraw[6].w>0.5?0.0:max(aExtra.w,(info.z&3u)!=0u?0.25:0.0);float biased=max(c.z-decal,0.0001);"
                                 "float clipZ=decal>0.0?(biased*uDraw[3].z+uDraw[3].w)*c.z/biased:c.z*uDraw[3].z+uDraw[3].w;"
@@ -4195,7 +4254,7 @@ static const char carVertex[] = "layout(location=0) in vec4 aPos; layout(locatio
 
 #define HD_CAR_FRAGMENT_GLSL(environment) \
     "flat in uvec4 vCarTex;flat in ivec4 vRegion;flat in uvec3 vCarFlags;flat in uint vCarUV16;in vec2 vHDUV;smooth in vec3 vEnvironmentNormal;uvec2 carWindow,carOrigin;\n" \
-    "#define vWindow carWindow\n#define vWindowOrigin carOrigin\n" HD_BOUNDED_WINDOW_GLSL VID_PSX_SAMPLING_GLSL HD_VRAM_WORD_GLSL HD_PSX_COLOR_GLSL HD_PSX_PREMULTIPLIED_GLSL "uniform vec4 uDraw[32];uniform highp usampler2D uAux0;uniform highp sampler2DArray uAux4;in vec3 vAtmospherePosition;\n" HD_FOG_BODY_GLSL HD_LIGHTING_FRAGMENT_GLSL HD_CAR_SUN_GLSL HD_WHEEL_UPGRADE_GLSL environment "uvec4 hdCarMeta(uint id){return texelFetch(uAux0,ivec2(int(id),int(uDraw[4].w)),0);}\n" \
+    "#define vWindow carWindow\n#define vWindowOrigin carOrigin\n" HD_BOUNDED_WINDOW_GLSL VID_PSX_SAMPLING_GLSL HD_VRAM_WORD_GLSL HD_PSX_COLOR_GLSL HD_PSX_PREMULTIPLIED_GLSL "uniform vec4 uDraw[32];uniform highp usampler2D uAux0;uniform highp sampler2DArray uAux4;in vec3 vAtmospherePosition;\n" HD_FOG_BODY_GLSL HD_LIGHTING_FRAGMENT_GLSL HD_CAR_SUN_GLSL HD_WHEEL_UPGRADE_GLSL HD_CAR_ATLAS_GLSL environment "uvec4 hdCarMeta(uint id){return texelFetch(uAux0,ivec2(int(id),int(uDraw[4].w)),0);}\n" \
     "void main(){carWindow=uvec2(0u);carOrigin=uvec2(0u);uvec4 tex=vCarTex;bool premul=uParams[1].y>0.5;uint blend=(tex.y>>5)&3u;bool additive=premul&&blend!=0u;if(!additive)hdLightingPrepareNormal(hdCarNormal(),true);vec2 uv=vUV;vec3 tint=vColor.rgb;ivec4 region=vRegion;\n" \
     "if(uDraw[6].x>0.5){uint pass=uint(uDraw[6].x);region=ivec4(hdCarMeta(249u+pass-1u));if(pass<=2u){uvec4 map=hdCarMeta(pass==1u?194u:195u),colors=hdCarMeta(196u);" \
     "uint mode=vCarFlags.x,flags=vCarFlags.y,facet=vCarFlags.z;bool enabled=(mode&1u)!=0u&&(map.x!=0u||map.z!=0u||map.w!=0u);uint light=colors.x;" \
@@ -4207,10 +4266,10 @@ static const char carVertex[] = "layout(location=0) in vec4 aPos; layout(locatio
     "bool bumperAlpha=(tex.w&128u)!=0u;bool bumperAlphaPass=uParams[0].z>2.5;if(bumperAlphaPass&&!bumperAlpha)discard;\n" \
     "if(!bumperAlphaPass&&uParams[0].z>1.5){if(!semi||(!premul&&((tex.y>>5)&3u)!=uint(uParams[0].w)))discard;stp=2u;}\n" \
     "else if(uParams[0].z>0.5)stp=semi?1u:0u;else if(!semi)stp=0u;\n" \
-    "if((tex.w&64u)!=0u){float layer=uDraw[4].w*6.0+float(((tex.w>>2)&7u)-1u);float opacity=texture(uAux4,vec3(vHDUV,layer)).a;" \
+    "if((tex.w&64u)!=0u){float opacity=hdCarAtlasSample(vUV,vHDUV,true,vRegion,tex.w).a;" \
     "if(opacity<=0.0)discard;outColor=vec4(vec3(opacity*(1.0-hdFogAmount())),1.0);return;}\n" \
     "uvec2 pixel=uvec2(ivec2(floor(uv)));pixel=(pixel&(~carWindow))|(carOrigin&carWindow);uint word=vidPsxDecode(tex.y,tex.x,ivec2(pixel));bool integrated=uParams[1].z>0.5&&semi&&blend==0u;if(integrated)stp=(word&32768u)!=0u?2u:1u;\n" \
-    "vec4 c=hdPsxColor(uv,tex.y,tex.x,region,stp,word);if((tex.w&2u)!=0u){bool exactHD=vCarUV16!=0u;vec2 p=exactHD?vHDUV*512.0:uv*2.0+vec2(0.5);if(!exactHD&&region.z>0&&region.w>0)p=clamp(p,vec2(region.xy)*2.0+vec2(0.5),vec2(region.xy+region.zw)*2.0-vec2(0.5));float layer=uDraw[4].w*6.0+float(((tex.w>>2)&7u)-1u);vec3 palette=c.rgb;c=texture(uAux4,vec3(p/512.0,layer));if((tex.w&32u)!=0u)c.rgb=hdWheelUpgrade(c.rgb,palette);}\n" \
+    "vec4 c=hdPsxColor(uv,tex.y,tex.x,region,stp,word);if((tex.w&2u)!=0u){vec3 palette=c.rgb;c=hdCarAtlasSample(uv,vHDUV,vCarUV16!=0u,region,tex.w);if((tex.w&32u)!=0u)c.rgb=hdWheelUpgrade(c.rgb,palette);}\n" \
     "if(c.a==0.0||(bumperAlpha&&(bumperAlphaPass==(c.a>=0.999))))discard;\n" \
     "vec3 lit=hdCarSun(hdCarEnvironment(hdLighting(clamp(c.rgb*tint*(255.0/128.0),0.0,1.0),c.rgb)));outColor=bumperAlphaPass?vec4(hdFog(lit),c.a):integrated?hdPsxPremultiplied(hdFog(lit),0u,(word&32768u)!=0u):premul?hdPsxPremultiplied(additive?lit*(1.0-hdFogAmount()):hdFog(lit),blend,true):vec4(hdFog(lit),uParams[0].y); }\n"
 
@@ -4226,7 +4285,7 @@ static VID_MATERIAL *hd_car_material(uint32 blend, bool depthWrite, float stpCla
     data->shader = carShader;
     data->texture = worldVram;
     data->aux[0] = carMaterials;
-    data->aux[4] = carHighResTextures;
+    data->aux[4] = carAtlas.texture;
     data->aux_filter[4] = VID_FILTER_LINEAR;
     data->aux[3] = carTransforms;
     data->aux[5] = hd_lighting_depth();
@@ -4272,30 +4331,11 @@ static bool hd_car_resources(void)
     }
     if (carMaterials == 0)
         return false;
-    if (carHighResTextures == 0)
-    {
-        carHighResTextures = vid_tex_create_array(512, 512, 54);
-        if (carHighResTextures != 0)
-            vid_tex_commit(carHighResTextures);
-        for (sint32 orientation = 0; orientation < 2; ++orientation)
-        {
-            if (carMaterial[orientation] != 0)
-            {
-                VID_MATERIAL_DATA *data = vid_mat_data(carMaterial[orientation]);
-                data->aux[4] = carHighResTextures;
-                data->aux_filter[4] = VID_FILTER_LINEAR;
-                vid_mat_commit(carMaterial[orientation]);
-            }
-            if (carShadowMaterials[orientation] != 0)
-            {
-                VID_MATERIAL_DATA *data = vid_mat_data(carShadowMaterials[orientation]);
-                data->aux[4] = carHighResTextures;
-                data->aux_filter[4] = VID_FILTER_LINEAR;
-                vid_mat_commit(carShadowMaterials[orientation]);
-            }
-        }
-    }
-    if (carHighResTextures == 0)
+    const HdCarAtlasPage *pages[54] = {};
+    for (sint32 slot = 0; slot < 9; ++slot)
+        if (carModels[slot].active)
+            memcpy(pages + slot * 6, carModels[slot].highResPages, sizeof(carModels[slot].highResPages));
+    if (!hd_car_prepare_atlas(carAtlas, pages, carAtlasMapping, 54))
         return false;
     for (sint32 orientation = 0; orientation < 2; ++orientation)
     {
@@ -4305,7 +4345,11 @@ static bool hd_car_resources(void)
             carBumperAlphaMaterials[orientation] = hd_car_material(VID_BLEND_ALPHA, false, 0, orientation + 1, 1, 3);
         if (carShadowMaterials[orientation] == 0)
             carShadowMaterials[orientation] = hd_car_material(orientation == 0 ? VID_BLEND_NONE : VID_BLEND_SUBTRACT, false, orientation == 0 ? 1.0f : 2.0f, 0);
-        if (carMaterial[orientation] == 0 || carBumperAlphaMaterials[orientation] == 0 || carShadowMaterials[orientation] == 0)
+        if (carMaterial[orientation] == 0 || carBumperAlphaMaterials[orientation] == 0 || carShadowMaterials[orientation] == 0 ||
+            !hd_car_bind_atlas(carMaterial[orientation], carAtlas.texture) ||
+            !hd_car_bind_atlas(carBumperAlphaMaterials[orientation], carAtlas.texture) ||
+            !hd_car_bind_atlas(carShadowMaterials[orientation], carAtlas.texture) ||
+            !hd_car_bind_atlas(carCubeMaterials[orientation], carAtlas.texture))
             return false;
         const uint32 blends[5] = {VID_BLEND_NONE, VID_BLEND_ALPHA, VID_BLEND_ADD, VID_BLEND_SUBTRACT, VID_BLEND_ADD};
         const float alpha[5] = {1, 0.5f, 1, 1, 0.25f};
@@ -4313,14 +4357,17 @@ static bool hd_car_resources(void)
         {
             if (carEffectMaterials[effect][orientation] == 0)
                 carEffectMaterials[effect][orientation] = hd_car_material(blends[effect], false, effect == 0 ? 1.0f : 2.0f, orientation + 1, alpha[effect]);
-            if (carEffectMaterials[effect][orientation] == 0)
+            if (carEffectMaterials[effect][orientation] == 0 ||
+                !hd_car_bind_atlas(carEffectMaterials[effect][orientation], carAtlas.texture))
                 return false;
         }
         for (sint32 blend = 0; blend < 4; ++blend)
         {
             if (carSemiMaterials[blend][orientation] == 0)
                 carSemiMaterials[blend][orientation] = hd_car_material(blends[blend + 1], false, 2, orientation + 1, alpha[blend + 1], 2, (float)blend);
-            if (carSemiMaterials[blend][orientation] == 0)
+            if (carSemiMaterials[blend][orientation] == 0 ||
+                !hd_car_bind_atlas(carSemiMaterials[blend][orientation], carAtlas.texture) ||
+                !hd_car_bind_atlas(carCubeSemiMaterials[blend][orientation], carAtlas.texture))
                 return false;
         }
     }
@@ -4780,25 +4827,10 @@ static void hd_car_upload(void)
         return;
     hd_car_filter_regions = 0;
     uint16 *metadata = (uint16 *)vid_tex_data(carMaterials);
-    uint8 *highRes = vid_tex_data(carHighResTextures);
-    bool highResChanged = false;
     memset(metadata, 0, 256 * 9 * 4 * sizeof(*metadata));
     for (sint32 slot = 0; slot < 9; ++slot)
     {
         HdCarModel *car = carModels + slot;
-        if (car->highResDirty)
-        {
-            for (sint32 page = 0; page < 6; ++page)
-            {
-                uint8 *layer = highRes + (size_t)(slot * 6 + page) * 512 * 512 * 4;
-                if (car->highResPixels[page] != 0)
-                    memcpy(layer, car->highResPixels[page], 512 * 512 * 4);
-                else
-                    memset(layer, 0, 512 * 512 * 4);
-            }
-            car->highResDirty = false;
-            highResChanged = true;
-        }
         uint16 *row = metadata + slot * 256 * 4;
         for (sint32 index = 0; index < 51; ++index)
         {
@@ -4809,8 +4841,8 @@ static void hd_car_upload(void)
             uint8 color = car->highResColor[index];
             uint16 carColor = car->source != 0 && car->source->render.colorIndex >= 0 && car->source->render.colorIndex < 16
                 ? (uint16)car->source->render.colorIndex : 255;
-            row[index * 4 + 3] = source < 6 && car->highResPixels[source] != 0 && (color >= 16 || color == carColor)
-                ? (uint16)(source + 1) : 0;
+            row[index * 4 + 3] = source < 6 && car->highResPages[source] != 0 && (color >= 16 || color == carColor)
+                ? (uint16)((source + 1) | carAtlasMapping[slot * 6 + source]) : 0;
             if (car->source != 0 && hd_z3_uses_stripe_palette(car->type, index, car->source->render.upgradeFlags))
                 row[index * 4 + 3] = 0;
             if (row[index * 4 + 3] != 0 && car->source != 0 && hd_z3_wheel_upgrade(car->type, index, car->source->render.upgradeFlags))
@@ -4853,8 +4885,6 @@ static void hd_car_upload(void)
         }
     }
     vid_tex_commit(carMaterials);
-    if (highResChanged)
-        vid_tex_commit(carHighResTextures);
     carUploadRevision = carCaptureRevision;
     for (sint32 slot = 0; slot < 9; ++slot)
     {
@@ -5070,7 +5100,7 @@ static bool hd_car_has_hd_page(const HdCarModel *car, sint32 texture)
 {
     const uint8 page = car->highResSource[texture];
     const uint8 paint = car->highResColor[texture];
-    return page < 6 && car->highResPixels[page] != 0
+    return page < 6 && car->highResPages[page] != 0
         && (paint >= 16 || (car->source != 0 && paint == car->source->render.colorIndex));
 }
 
@@ -9283,6 +9313,7 @@ static bool hd_lighting_depth_resources(void)
         VID_MATERIAL_DATA *material = vid_mat_data(carDepthMaterial);
         *material = *vid_mat_read(carMaterial[0]);
         material->shader = carDepthShader;
+        material->aux[4] = 0;
         material->params[4] = 1;
         material->aux[5] = material->aux[6] = 0;
         material->cull = 0;

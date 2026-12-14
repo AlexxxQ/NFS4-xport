@@ -555,6 +555,13 @@ void tScreenCarSelect::Initialize(void)
 void tScreenCarSelect::ProcessInput(tPlayer, tInputKeyType &keyval, tMenuCommand &)
 {
     FUNCTION_MARKER(0x8003BF90, "FRONT.BIN");
+    if (keyval == kInput_KeyType_Start)
+    {
+        const tMenu *menu = FEApp->fCurrentMenu[(uint8)FEApp->fPlayer];
+        const tMenuItem *selected = menu != 0 ? menu->fItemList[menu->fCurrentItem] : 0;
+        if (selected == &menuDefs->itemShowcase || selected == &menuDefs->itemDealerShowroom)
+            keyval = kInput_KeyType_Cross;
+    }
     if (keyval == kInput_KeyType_Square)
     {
         tCarInfo carInfo;
