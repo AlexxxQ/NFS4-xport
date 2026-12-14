@@ -90,19 +90,38 @@ sint32 SimQueue::Put(sint32 pIndex, Input::tResults *val)
     return 1;
 }
 
-void SimQueue::SetCurrentInput(sint32 time)
+bool SimQueue::SetCurrentInput(sint32 time, bool repeatLocalInput)
 {
     FUNCTION_MARKER(0x800B74E4, "NFS4.EXE");
 
     sint32 i = time & 31;
-    for (sint32 pIndex = 0; pIndex < GameSetup::gData.numPlayerRaceCars; ++pIndex)
+    if (time > gSimQueue_Ticker)
     {
-        Input::tResults value = inputQueue.Buffer[pIndex][i];
-        output[pIndex] = value;
+        if (!repeatLocalInput || GameSetup::gData.commMode != 0 || gSimQueue_BlockSelf != 0 ||
+            time != inputQueue.HeadTime || time != gSimQueue_Ticker + 1)
+            return false;
+        for (sint32 player = 0; player < GameSetup::gData.numPlayerRaceCars; ++player)
+            if (inputQueue.TailTime[player] != time || inputQueue.Validity[player][i] != kINVALID)
+                return false;
+        // Carry held controls forward when the local sampler arrives late.
+        // The high bits are one-shot commands such as shifts and resets.
+        for (sint32 player = 0; player < GameSetup::gData.numPlayerRaceCars; ++player)
+        {
+            output[player].flags &= 7;
+            ++inputQueue.TailTime[player];
+        }
+        gSimQueue_Ticker = time;
     }
-    for (sint32 pIndex = 0; pIndex < GameSetup::gData.numPlayerRaceCars; ++pIndex)
-        inputQueue.Validity[pIndex][i] = kINVALID;
-    inputQueue.HeadTime = (inputQueue.HeadTime + 1);
+    else
+    {
+        for (sint32 player = 0; player < GameSetup::gData.numPlayerRaceCars; ++player)
+        {
+            output[player] = inputQueue.Buffer[player][i];
+            inputQueue.Validity[player][i] = kINVALID;
+        }
+    }
+    ++inputQueue.HeadTime;
+    return true;
 }
 
 void SimQueue::GetCurrentInput(sint32 pIndex, Input::tResults *out)

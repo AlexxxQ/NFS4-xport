@@ -43,15 +43,24 @@ static bool hd_halo_buffer_prepare(HdHaloBuffer *owner, uint32 capacity, const f
 {
     if (owner->capacity >= capacity)
         return true;
-    hd_halo_buffer_free(owner);
-    owner->mesh = vid_mesh_create_2d(capacity * 72);
-    owner->parameters = vid_tex_create_fmt(8, capacity, VID_RGBA32F);
-    owner->templates = vid_tex_create_fmt(144, 4, VID_RGBA32F);
-    owner->shader = vid_shader_create(haloBufferVertex, fragment);
-    owner->material = vid_mat_create();
-    if (owner->mesh == 0 || owner->parameters == 0 || owner->templates == 0 || owner->shader == 0 || owner->material == 0)
+    if (capacity > 0xffffffffu / 72 / sizeof(VID_VERTEX2D))
         return false;
-    VID_VERTEX2D *vertices = vid_mesh_data_2d(owner->mesh);
+    HdHaloBuffer grown = {};
+    grown.mesh = vid_mesh_create_2d(capacity * 72);
+    grown.parameters = vid_tex_create_fmt(8, capacity, VID_RGBA32F);
+    grown.material = vid_mat_create();
+    grown.templates = owner->templates != 0 ? owner->templates : vid_tex_create_fmt(144, 4, VID_RGBA32F);
+    grown.shader = owner->shader != 0 ? owner->shader : vid_shader_create(haloBufferVertex, fragment);
+    if (grown.mesh == 0 || grown.parameters == 0 || grown.templates == 0 || grown.shader == 0 || grown.material == 0)
+    {
+        if (grown.templates == owner->templates)
+            grown.templates = 0;
+        if (grown.shader == owner->shader)
+            grown.shader = 0;
+        hd_halo_buffer_free(&grown);
+        return false;
+    }
+    VID_VERTEX2D *vertices = vid_mesh_data_2d(grown.mesh);
     for (uint32 slot = 0; slot < capacity; ++slot)
         for (uint32 vertex = 0; vertex < 72; ++vertex)
         {
@@ -60,18 +69,26 @@ static bool hd_halo_buffer_prepare(HdHaloBuffer *owner, uint32 capacity, const f
             out->pos[0] = (float)slot;
             out->pos[1] = (float)vertex;
         }
-    vid_mesh_commit(owner->mesh);
-    vid_mesh_static(owner->mesh);
-    memcpy(vid_tex_data(owner->templates), templates, 4 * 144 * 4 * sizeof(float));
-    memset(vid_tex_data(owner->parameters), 0, capacity * 8 * 4 * sizeof(float));
-    vid_tex_commit(owner->templates);
-    vid_tex_commit(owner->parameters);
-    *vid_mat_data(owner->material) = *vid_mat_read(base);
-    vid_mat_data(owner->material)->shader = owner->shader;
-    vid_mat_data(owner->material)->aux[0] = owner->parameters;
-    vid_mat_data(owner->material)->aux[1] = owner->templates;
-    vid_mat_commit(owner->material);
-    owner->capacity = capacity;
+    vid_mesh_commit(grown.mesh);
+    vid_mesh_static(grown.mesh);
+    if (grown.templates != owner->templates)
+    {
+        memcpy(vid_tex_data(grown.templates), templates, 4 * 144 * 4 * sizeof(float));
+        vid_tex_commit(grown.templates);
+    }
+    vid_tex_commit(grown.parameters);
+    VID_MATERIAL_DATA *data = vid_mat_data(grown.material);
+    *data = *vid_mat_read(base);
+    data->shader = grown.shader;
+    data->aux[0] = grown.parameters;
+    data->aux[1] = grown.templates;
+    vid_mat_commit(grown.material);
+
+    owner->shader = 0;
+    owner->templates = 0;
+    hd_halo_buffer_free(owner);
+    grown.capacity = capacity;
+    *owner = grown;
     return true;
 }
 

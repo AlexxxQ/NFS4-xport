@@ -12,7 +12,7 @@ public:
     static void Reset(void);
     static void CleanUp(void);
     static sint32 Put(sint32 pIndex, Input::tResults *val);
-    static void SetCurrentInput(sint32 time);
+    static bool SetCurrentInput(sint32 time, bool repeatLocalInput);
     static void GetCurrentInput(sint32 pIndex, Input::tResults *out);
     static void SetLag(void);
     static sint32 IsBlocking(sint32 pIndex);

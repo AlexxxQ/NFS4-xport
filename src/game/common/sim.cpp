@@ -371,9 +371,13 @@ void Sim::MainGameLoop(void)
             {
                 if ((simVar.currentClockTicks & 1) == 0)
                 {
-                    if ((simVar.currentClockTicks >> 1) > gSimQueue_Ticker)
+#if defined(_WIN32)
+                    const bool repeatLocalInput = !firstFrame && Replay::ReplayMode < 2;
+#else
+                    const bool repeatLocalInput = false;
+#endif
+                    if (!SimQueue::SetCurrentInput(simVar.currentClockTicks >> 1, repeatLocalInput))
                         break;
-                    SimQueue::SetCurrentInput(simVar.currentClockTicks >> 1);
                 }
                 InBetween = 0;
                 if (Replay::ReplayMode == 2 && Replay::ReplayInterface.speed != 2 && (Replay::ReplayInterface.speed != 1 || (simVar.currentClockTicks & 1) != 0) && (Replay::ReplayInterface.speed != 0 || (simVar.currentClockTicks & 3) != 0))

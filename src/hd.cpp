@@ -307,6 +307,7 @@ static float poseRenderPhase = 1;
 static bool poseHistoryValid;
 static bool poseForce = true;
 static bool poseCapture = true;
+static bool poseResetCars[9];
 static VID_GEOMETRY *lensMesh;
 static HdParamQuads lensGpuGeometry;
 static bool lensGpuFrame;
@@ -693,7 +694,6 @@ void hd_reset_object(const BO::tNewtonObj *object)
         {
             current.cars[slot].active = false;
             previous.cars[slot].active = false;
-            poseForce = true;
         }
     for (sint32 player = 0; player < current.viewCount; ++player)
         if (current.views[player].anchor == object || current.views[player].target == object)
@@ -710,6 +710,7 @@ void hd_capture(const DRender::tView *views, sint32 count, const float *fogStart
     }
     previous = current;
     current.viewCount = count;
+    bool resetViewPose[2] = {};
     for (sint32 slot = 0; slot < 9; ++slot)
     {
         HdCarPose *pose = &current.cars[slot];
@@ -722,10 +723,11 @@ void hd_capture(const DRender::tView *views, sint32 count, const float *fogStart
             hd_position(&car->N.position, &pose->pose.position);
             hd_rotation(&car->N.orientMat, &pose->pose.rotation);
         }
+        const HdCarPose &sampled = poseCurrent32.cars[slot];
+        poseResetCars[slot] = pose->source != sampled.source || pose->active != sampled.active ||
+                              (pose->active && !previous.cars[slot].active);
         if (!historyValid || previous.cars[slot].source != car || !previous.cars[slot].active)
             previous.cars[slot] = *pose;
-        if (pose->active && (!poseCurrent32.cars[slot].active || poseCurrent32.cars[slot].source != car))
-            poseForce = true;
     }
     for (sint32 player = 0; player < count; ++player)
     {
@@ -765,7 +767,7 @@ void hd_capture(const DRender::tView *views, sint32 count, const float *fogStart
         {
             ++feedbackSource.cameraGeneration[player];
             previous.views[player] = *pose;
-            poseForce = true;
+            resetViewPose[player] = true;
             if (player == 0)
                 hd_reset_lens();
         }
@@ -790,6 +792,15 @@ void hd_capture(const DRender::tView *views, sint32 count, const float *fogStart
         poseSampleStep = sample;
         poseHistoryValid = true;
     }
+    // A respawn or camera cut reseeds only the affected poses. The shared
+    // sample clock keeps interpolating the rest of the scene.
+    for (sint32 slot = 0; slot < 9; ++slot)
+        if (poseResetCars[slot])
+            posePrevious32.cars[slot] = poseCurrent32.cars[slot] = current.cars[slot];
+    for (sint32 player = 0; player < count; ++player)
+        if (resetViewPose[player])
+            posePrevious32.views[player] = poseCurrent32.views[player] = current.views[player];
+    posePrevious32.viewCount = poseCurrent32.viewCount = count;
     historyValid = true;
 }
 
@@ -1022,9 +1033,23 @@ struct HdWorldSemiCommand
     sint32 bucket;
     sint16 light;
     uint8 blend;
+    uint8 coverage;
     bool midground;
     bool shadowReceiver;
 };
+
+enum { HD_SCENERY_SOLID = 16, HD_SCENERY_CHUNKS = 1024 };
+
+struct HdSceneryFade
+{
+    uint64 time;
+    sint32 chunk;
+    sint32 first, count;
+    float opacity[HD_SCENERY_CHUNKS];
+    uint8 coverage[HD_SCENERY_CHUNKS];
+};
+
+static HdSceneryFade sceneryFades[2];
 
 enum
 {
@@ -1528,7 +1553,9 @@ static const char worldFragment[] = "uniform vec4 uDraw[26];in vec3 vAtmosphereP
                                     "float hdWorldMipLod(){float footprint=max(length(dFdx(vUV)),length(dFdy(vUV)));if(vRegion.z<=0||vRegion.w<=0||vMipRegion.z<=0||vMipRegion.w<=0)return 0.0;float scale=max(float(vRegion.z)/float(vMipRegion.z),float(vRegion.w)/float(vMipRegion.w));if(scale<1.5)return 0.0;return clamp(log2(max(footprint,1.0))/log2(scale),0.0,1.0);}\n"
                                     "vec4 hdWorldTextureColor(float lod,uint stp,uint word){vec4 color=hdPsxColor(vUV,vPmx.y,vPmx.x,vRegion,stp,word);if(lod<=0.0)return color;ivec2 mipPixel=ivec2(floor(vMipUV-vec2(vMipRegion.xy)));uint mipWord=vidPsxDecode(vMipPmx.y,vMipPmx.x,hdWindowAddress(mipPixel,vMipRegion,0u));vec4 mip=hdPsxColor(vMipUV,vMipPmx.y,vMipPmx.x,vMipRegion,stp,mipWord);float coverage=mix(color.a,mip.a,lod);vec3 weighted=mix(color.rgb*color.a,mip.rgb*mip.a,lod);return vec4(coverage>0.0?weighted/coverage:vec3(0.0),coverage);}\n"
                                     "bool hdPremultipliedAdd=false;vec3 hdWorldShade(vec3 color){vec3 light=(vPmx.w&1u)!=0u?vec3(1.0):vColor.rgb*(255.0/128.0);vec3 lit=clamp(color*light,0.0,1.0);return hdPremultipliedAdd?lit*(1.0-hdFogAmount()):hdFog(hdLighting(lit,color));}\n"
+                                    "bool hdSceneryPixel(float coverage){ivec2 p=ivec2(gl_FragCoord.xy)&3,q=p>>1;int rank=4*(2*((p.x^p.y)&1)+(p.y&1))+2*(q.x^q.y)+q.y;return float(rank)<coverage;}\n"
                                     "void main(){float mipLod=hdWorldMipLod();bool additivePass=uParams[1].z>0.5&&((vPmx.y>>5)&3u)!=0u;if(!additivePass)hdLightingPrepare();if(hdWorldBackFace(vPmx.w))discard;\n"
+                                    "if(uDraw[6].w<0.0&&!hdSceneryPixel(-uDraw[6].w))discard;\n"
                                     "bool semi=(vPmx.w&2u)!=0u;uint stp=uint(uParams[0].x);\n"
                                     "if(uParams[0].z<0.5){if(semi&&stp==0u)discard;}\n"
                                     "else if(uParams[0].z<1.5){stp=semi?1u:0u;}\n"
@@ -1844,9 +1871,11 @@ void hd_capture_cars(void)
         model->active = car != 0 && car->N.active != 0 && scene != 0;
         if (!model->active)
             continue;
+        const bool carReset = carsReset || poseResetCars[slot];
+        const bool captureCarPose = poseCapture || poseResetCars[slot];
         float sunTarget = car != 0 && BWorldSm::TunnelFlagSm(&car->N.simRoadInfo) ? 0.0f : 1.0f;
         uint32 sunTick = (uint32)simGlobal.gameTicks;
-        if (carsReset || !wasActive || model->sunTick > sunTick)
+        if (carReset || !wasActive || model->sunTick > sunTick)
             model->sunPrevious = model->sunCurrent = sunTarget;
         else if (model->sunTick != sunTick)
         {
@@ -1914,9 +1943,9 @@ void hd_capture_cars(void)
             else if (model->environment.wetRoad != 0)
                 model->haloReflection = -2;
         }
-        bool shadowReset = carsReset || !wasActive || !previous.cars[slot].active || !model->shadowActive;
+        bool shadowReset = carReset || !wasActive || !previous.cars[slot].active || !model->shadowActive;
         model->shadowActive = R3DCar::shadowColour.r != 0 && car->N.simOptz == 0;
-        if (model->shadowActive && poseCapture)
+        if (model->shadowActive && captureCarPose)
         {
             coorddef shadow[4];
             Newton::CalculateRenderShadow(car, simGlobal.gameTicks, shadow);
@@ -1931,13 +1960,13 @@ void hd_capture_cars(void)
             model->shadowColor.g = (uint8)((lightAverage * R3DCar::shadowColour.g) >> 8);
             model->shadowColor.b = (uint8)((lightAverage * R3DCar::shadowColour.b) >> 8);
         }
-        if (!poseCapture)
+        if (!captureCarPose)
             continue;
         const Transformer::zObj *wheelShadow = scene->obj[5];
         const bool steerFrontShadows = type < 28 && wheelShadow != 0 && wheelShadow->numFacet != 0
             && scene->obj[47] != 0 && scene->obj[47]->numFacet != 0
             && scene->obj[48] != 0 && scene->obj[48]->numFacet != 0;
-        bool resetFrontSteering = carsReset || variantReset || !wasActive || !previous.cars[slot].active
+        bool resetFrontSteering = carReset || variantReset || !wasActive || !previous.cars[slot].active
             || !model->steerFrontShadows;
         model->steerFrontShadows = steerFrontShadows;
         DRender::tView origin = {0};
@@ -1965,7 +1994,7 @@ void hd_capture_cars(void)
                 HdCarPart *part = model->parts + index;
                 HdCarPartPose *pose = part->poses + variant;
                 const Transformer::zObj *object = scene->obj[index];
-                bool reset = carsReset || variantReset || !wasActive || !previous.cars[slot].active || part->object != object || pose->visible == 0;
+                bool reset = carReset || variantReset || !wasActive || !previous.cars[slot].active || part->object != object || pose->visible == 0;
                 if (part->object != object)
                     model->dirty = true;
                 if (variant == 3)
@@ -2287,6 +2316,7 @@ void hd_release_level(void)
     free(worldChunks);
     worldChunks = 0;
     worldChunkCount = 0;
+    memset(sceneryFades, 0, sizeof(sceneryFades));
     hd_world_quad_count = 0;
     hd_world_invalid_count = 0;
 }
@@ -3482,11 +3512,24 @@ static bool hd_world_build(void)
             return false;
         }
         for (sint32 i = 0; i < worldDefinitionCount; ++i)
-            if (!hd_definition_build(worldDefinitions + i, Track::gObjDefs[i]))
+        {
+            HdWorldChunk &definition = worldDefinitions[i];
+            if (!hd_definition_build(&definition, Track::gObjDefs[i]))
             {
                 hd_release_level();
                 return false;
             }
+            // Reserve the face list before scenery can enter the view.
+            if (definition.count != 0)
+            {
+                definition.semiFaces = (uint32 *)malloc(definition.count / 6 * sizeof(uint32));
+                if (definition.semiFaces == 0)
+                {
+                    hd_release_level();
+                    return false;
+                }
+            }
+        }
     }
     return true;
 }
@@ -3860,7 +3903,7 @@ static float hd_car_sun_fade(sint32 slot, float phase)
     return car->sunPrevious + (car->sunCurrent - car->sunPrevious) * phase;
 }
 
-static void hd_world_submit(const HdWorldChunk *mesh, const MATRIXF *model, const MATRIXF *camera, const HdViewPose *view, VID_RECT viewport, float logicalHeight, sint16 light, sint32 rgb = -1, sint32 materialRow = 0, sint32 effect = -1, float yawCos = 1, float yawSin = 0, uint32 first = 0, uint32 materialFlags = 0, float mipScale = 1, const HdOrderKey *order = 0, VID_MATERIAL *material = 0, bool shadowReceiver = true)
+static void hd_world_submit(const HdWorldChunk *mesh, const MATRIXF *model, const MATRIXF *camera, const HdViewPose *view, VID_RECT viewport, float logicalHeight, sint16 light, sint32 rgb = -1, sint32 materialRow = 0, sint32 effect = -1, float yawCos = 1, float yawSin = 0, uint32 first = 0, uint32 materialFlags = 0, float mipScale = 1, const HdOrderKey *order = 0, VID_MATERIAL *material = 0, bool shadowReceiver = true, uint8 coverage = HD_SCENERY_SOLID)
 {
     if (mesh->count == 0)
         return;
@@ -3942,7 +3985,8 @@ static void hd_world_submit(const HdWorldChunk *mesh, const MATRIXF *model, cons
     uniforms[6][0] = (float)effect;
     uniforms[6][1] = yawCos;
     uniforms[6][2] = yawSin;
-    uniforms[6][3] = (float)materialFlags;
+    // Negative values encode the scenery coverage for the world shader.
+    uniforms[6][3] = coverage < HD_SCENERY_SOLID ? -(float)coverage : (float)materialFlags;
     uniforms[14][2] = mesh->line ? 1.0f : 0.0f;
     if (effect < 0 && !mesh->noNight && renderNightSource != 0 && hd_night_world_enabled != 0)
     {
@@ -4066,7 +4110,7 @@ static bool hd_view_mesh_visible(const HdWorldChunk *mesh, const MATRIXF *model,
     return hd_cube_mesh_visible(mesh, model, &frustum);
 }
 
-static bool hd_world_geometry(const HdWorldChunk *mesh, const MATRIXF *model, const MATRIXF *camera, const HdViewPose *view, VID_RECT viewport, float logicalHeight, sint16 light, sint32 offset, uint32 group, uint32 object, uint32 piece, bool shadowReceiver = true, bool opaque = true)
+static bool hd_world_geometry(const HdWorldChunk *mesh, const MATRIXF *model, const MATRIXF *camera, const HdViewPose *view, VID_RECT viewport, float logicalHeight, sint16 light, sint32 offset, uint32 group, uint32 object, uint32 piece, bool shadowReceiver = true, bool opaque = true, uint8 coverage = HD_SCENERY_SOLID)
 {
     if (!hd_view_mesh_visible(mesh, model, camera, view, viewport, logicalHeight))
         return true;
@@ -4074,14 +4118,14 @@ static bool hd_world_geometry(const HdWorldChunk *mesh, const MATRIXF *model, co
     if (opaque)
     {
         vid_pass(mesh->terrain ? worldMaterial : worldObjectMaterials[view->mirror != 0 ? 1 : 0]);
-        hd_world_submit(mesh, model, camera, view, viewport, logicalHeight, light, -1, 0, -1, 1, 0, 0, 0, mipScale, 0, 0, shadowReceiver);
+        hd_world_submit(mesh, model, camera, view, viewport, logicalHeight, light, -1, 0, -1, 1, 0, 0, 0, mipScale, 0, 0, shadowReceiver, coverage);
         if (!mesh->terrain && mesh->twoSidedCount != 0)
         {
             HdWorldChunk sheets = *mesh;
             sheets.indices = mesh->twoSidedIndices;
             sheets.count = mesh->twoSidedCount;
             vid_pass(worldObjectMaterials[view->mirror != 0 ? 0 : 1]);
-            hd_world_submit(&sheets, model, camera, view, viewport, logicalHeight, light, -1, 0, -1, 1, 0, 0, 0, mipScale, 0, 0, shadowReceiver);
+            hd_world_submit(&sheets, model, camera, view, viewport, logicalHeight, light, -1, 0, -1, 1, 0, 0, 0, mipScale, 0, 0, shadowReceiver, coverage);
         }
     }
     if (hd_world_semi_enabled == 0)
@@ -4170,6 +4214,7 @@ static bool hd_world_geometry(const HdWorldChunk *mesh, const MATRIXF *model, co
         command->bucket = bucket;
         command->light = light;
         command->blend = (pmx->tpage >> 5) & 3;
+        command->coverage = coverage;
         command->midground = offset == -1;
         command->shadowReceiver = shadowReceiver;
     }
@@ -4204,7 +4249,7 @@ static void hd_world_semi_view(const MATRIXF *camera, const HdViewPose *view, VI
         mesh.count = 6;
         sint32 blend = command->blend == 2 ? 2 : 0;
         HdOrderKey order = {command->bucket, mesh.terrain ? HD_ORDER_TERRAIN : HD_ORDER_OBJECTS, command->group, command->object, command->piece, command->face, 0};
-        hd_world_submit(&mesh, &command->model, camera, view, viewport, logicalHeight, command->light, -1, 0, -1, 1, 0, command->face * 6, 0, command->midground ? 0.25f : 1, &order, mesh.terrain ? worldSemiMaterials[blend] : mesh.faces[command->face].twoSided ? worldTwoSidedMaterials[blend + 1] : worldObjectSemiMaterials[view->mirror != 0 ? 1 : 0][blend], command->shadowReceiver);
+        hd_world_submit(&mesh, &command->model, camera, view, viewport, logicalHeight, command->light, -1, 0, -1, 1, 0, command->face * 6, 0, command->midground ? 0.25f : 1, &order, mesh.terrain ? worldSemiMaterials[blend] : mesh.faces[command->face].twoSided ? worldTwoSidedMaterials[blend + 1] : worldObjectSemiMaterials[view->mirror != 0 ? 1 : 0][blend], command->shadowReceiver, command->coverage);
         ++hd_world_semi_draws;
     }
 }
@@ -5542,6 +5587,85 @@ static bool hd_chunk_range(const HdViewPose *view, uint16 rejectMask, sint32 *fi
     return true;
 }
 
+static sint32 hd_chunk_offset(sint32 chunk, sint32 first)
+{
+    sint32 offset = chunk - first;
+    return offset < 0 ? offset + worldChunkCount : offset;
+}
+
+static const HdSceneryFade *hd_scenery_view(sint32 player, const HdViewPose *view, sint32 first, sint32 count)
+{
+    HdSceneryFade &fade = sceneryFades[player];
+    if (count == 0 || worldChunkCount > HD_SCENERY_CHUNKS)
+    {
+        fade.time = 0;
+        return 0;
+    }
+
+    sint32 source = view->world.chunk;
+    sint32 previous = (source + worldChunkCount - 1) % worldChunkCount;
+    sint32 next = (source + 1) % worldChunkCount;
+    uint64 now = xport_timer_get();
+    uint64 elapsed = now - fade.time;
+    bool reset = fade.time == 0 || elapsed > 500000 ||
+                 (fade.chunk != source && fade.chunk != previous && fade.chunk != next);
+    fade.time = now;
+    fade.chunk = source;
+
+    // Sample the authored visibility one segment ahead in either direction.
+    // At most two extra groups on each edge can contribute to the main view.
+    sint32 adjacentFirst[2] = {}, adjacentCount[2] = {};
+    HdViewPose adjacent = *view;
+    adjacent.world.chunk = previous;
+    hd_chunk_range(&adjacent, 0x4800, adjacentFirst, adjacentCount);
+    adjacent.world.chunk = next;
+    hd_chunk_range(&adjacent, 0x4800, adjacentFirst + 1, adjacentCount + 1);
+    const sint32 fringe = 2;
+    float step = (float)(elapsed < 33000 ? elapsed : 33000) * (HD_SCENERY_SOLID / 220000.0f);
+    sint32 low = count + fringe, high = -fringe - 1;
+    for (sint32 chunk = 0; chunk < worldChunkCount; ++chunk)
+    {
+        sint32 offset = hd_chunk_offset(chunk, first);
+        if (offset >= count && offset >= worldChunkCount - fringe)
+            offset -= worldChunkCount;
+        bool inRange = offset >= 0 && offset < count;
+        bool inFringe = offset >= -fringe && offset < count + fringe;
+        float target = inRange ? HD_SCENERY_SOLID : 0;
+        if (!inRange && inFringe &&
+            (hd_chunk_offset(chunk, adjacentFirst[0]) < adjacentCount[0] ||
+             hd_chunk_offset(chunk, adjacentFirst[1]) < adjacentCount[1]))
+            target = 8;
+        float &opacity = fade.opacity[chunk];
+        if (reset || !inFringe)
+            opacity = reset && inRange ? HD_SCENERY_SOLID : 0;
+        else if (opacity < target)
+            opacity = fminf(opacity + step, target);
+        else if (opacity > target)
+            opacity = fmaxf(opacity - step, target);
+        uint8 coverage = (uint8)(opacity + 0.5f);
+        fade.coverage[chunk] = coverage;
+        if (coverage != 0)
+        {
+            if (offset < low)
+                low = offset;
+            if (offset > high)
+                high = offset;
+        }
+    }
+    fade.first = (first + low + worldChunkCount) % worldChunkCount;
+    fade.count = high - low + 1;
+    return &fade;
+}
+
+static uint8 hd_scenery_coverage(const HdSceneryFade *fade, sint32 chunk, sint32 first, sint32 count)
+{
+    if (chunk < 0 || chunk >= worldChunkCount)
+        return 0;
+    if (fade != 0)
+        return fade->coverage[chunk];
+    return hd_chunk_offset(chunk, first) < count ? HD_SCENERY_SOLID : 0;
+}
+
 static bool hd_world_batch_view(sint32 player, const MATRIXF *camera, const HdViewPose *view, VID_RECT viewport, float logicalHeight)
 {
     sint32 bank = cubeRendering ? (sint32)cubeFace + 2 : player;
@@ -5785,7 +5909,7 @@ static bool hd_static_world_build(float phase)
     return true;
 }
 
-static bool hd_static_world_view(sint32 player, float phase, const MATRIXF *camera, const HdViewPose *view, VID_RECT viewport, float logicalHeight)
+static bool hd_static_world_view(sint32 player, float phase, const MATRIXF *camera, const HdViewPose *view, VID_RECT viewport, float logicalHeight, const HdSceneryFade *fade = 0)
 {
     sint32 bank = cubeRendering ? (sint32)cubeFace + 2 : player;
     hd_static_batch_draws[bank] = hd_static_batch_objects[bank] = 0;
@@ -5798,38 +5922,46 @@ static bool hd_static_world_view(sint32 player, float phase, const MATRIXF *came
     memcpy(model.t, &worldBatchOrigin, sizeof(model.t));
     VID_MATERIAL *material = staticWorldMaterials[view->mirror != 0 ? 1 : 0];
     uint32 first = 0, count = 0;
+    uint8 batchCoverage = HD_SCENERY_SOLID;
     uint32 entries = staticWorldEntryCount < worldObjectCount ? staticWorldEntryCount : worldObjectCount;
     for (uint32 index = 0; index <= entries; ++index)
     {
         const HdStaticWorldEntry *saved = index < entries ? staticWorldEntries + index : 0;
         if (saved != 0 && saved->indexCount == 0)
             continue;
-        bool visible = false;
+        uint8 coverage = 0;
         if (saved != 0)
         {
             const HdObjectEntry *entry = worldObjects + index;
-            visible = entry->chunk >= 0 ? (entry->chunk - segmentFirst + worldChunkCount) % worldChunkCount < segmentCount : hd_object_visible(entry, view, segmentFirst, segmentCount);
-            if (visible)
+            coverage = entry->chunk >= 0 ? hd_scenery_coverage(fade, entry->chunk, segmentFirst, segmentCount) :
+                       hd_object_visible(entry, view, segmentFirst, segmentCount) ? HD_SCENERY_SOLID : 0;
+            if (coverage != 0)
             {
                 MATRIXF object;
                 hd_object_matrix(entry, phase, camera, &object);
-                visible = hd_static_world_match(index, &object) && (!cubeRendering && entry->chunk >= 0 || hd_view_mesh_visible(worldDefinitions + saved->definition, &object, camera, view, viewport, logicalHeight));
+                if (!hd_static_world_match(index, &object) ||
+                    ((cubeRendering || entry->chunk < 0 || coverage < HD_SCENERY_SOLID) &&
+                     !hd_view_mesh_visible(worldDefinitions + saved->definition, &object, camera, view, viewport, logicalHeight)))
+                    coverage = 0;
             }
         }
-        if (count != 0 && (!visible || saved->firstIndex != first + count))
+        if (count != 0 && (coverage != batchCoverage || saved->firstIndex != first + count))
         {
             HdWorldChunk mesh = staticWorld;
             mesh.indices = staticWorldIndices;
             mesh.count = count;
             vid_pass(material);
-            hd_world_submit(&mesh, &model, camera, view, viewport, logicalHeight, -1, -1, 0, -1, 1, 0, first, 0, 1, 0, material);
+            hd_world_submit(&mesh, &model, camera, view, viewport, logicalHeight, -1, -1, 0, -1, 1, 0, first, 0, 1, 0, material, true, batchCoverage);
             ++hd_static_batch_draws[bank];
             count = 0;
         }
-        if (visible)
+        if (coverage != 0)
         {
             if (count == 0)
+            {
                 first = saved->firstIndex;
+                batchCoverage = coverage;
+            }
             count += saved->indexCount;
             ++hd_static_batch_objects[bank];
         }
@@ -6143,13 +6275,19 @@ static bool hd_billboard_match(uint32 index, sint32 player, const MATRIXF *model
     return saved->count != 0 && saved->source == worldObjects[index].source && saved->definition == worldObjects[index].current.definition;
 }
 
-static bool hd_fixed_billboard_view(sint32 player, const MATRIXF *camera, const HdViewPose *view, VID_RECT viewport, float logicalHeight)
+static bool hd_fixed_billboard_view(sint32 player, const MATRIXF *camera, const HdViewPose *view, VID_RECT viewport, float logicalHeight, const HdSceneryFade *fade)
 {
     if (fixedBillboards.mesh == 0)
         return true;
     sint32 bank = cubeRendering ? (sint32)cubeFace + 2 : player;
     sint32 segmentFirst = 0, segmentCount = 0;
-    hd_chunk_range(view, 0x4800, &segmentFirst, &segmentCount);
+    if (fade != 0)
+    {
+        segmentFirst = fade->first;
+        segmentCount = fade->count;
+    }
+    else
+        hd_chunk_range(view, 0x4800, &segmentFirst, &segmentCount);
     MATRIXF model;
     IdentityMatrixf(&model);
     memcpy(model.t, &worldBatchOrigin, sizeof(model.t));
@@ -6160,6 +6298,7 @@ static bool hd_fixed_billboard_view(sint32 player, const MATRIXF *camera, const 
         if (end > worldChunkCount)
             end = worldChunkCount;
         uint32 first = 0, count = 0;
+        uint8 batchCoverage = HD_SCENERY_SOLID;
         uint32 last = fixedBillboardStarts[end];
         for (uint32 index = fixedBillboardStarts[segmentFirst]; index <= last; ++index)
         {
@@ -6167,8 +6306,10 @@ static bool hd_fixed_billboard_view(sint32 player, const MATRIXF *camera, const 
             const HdStaticWorldEntry *saved = object < worldObjectCount ? fixedBillboards.entries + object : 0;
             if (saved != 0 && saved->indexCount == 0)
                 continue;
-            bool visible = saved != 0 && segmentCount != 0 && (worldObjects[object].chunk - segmentFirst + worldChunkCount) % worldChunkCount < segmentCount && hd_fixed_billboard_match(object);
-            if (visible && cubeRendering)
+            uint8 coverage = saved != 0 ? hd_scenery_coverage(fade, worldObjects[object].chunk, segmentFirst, segmentCount) : 0;
+            if (coverage != 0 && !hd_fixed_billboard_match(object))
+                coverage = 0;
+            if (coverage != 0 && (cubeRendering || coverage < HD_SCENERY_SOLID))
             {
                 HdWorldChunk bounds = worldDefinitions[saved->definition];
                 if (bounds.boundsValid)
@@ -6178,24 +6319,28 @@ static bool hd_fixed_billboard_view(sint32 player, const MATRIXF *camera, const 
                     float radius = sqrtf(x * x + z * z);
                     bounds.boundsMin.x = bounds.boundsMin.z = -radius;
                     bounds.boundsMax.x = bounds.boundsMax.z = radius;
-                    visible = hd_cube_mesh_visible(&bounds, &saved->model, camera);
+                    if (!hd_view_mesh_visible(&bounds, &saved->model, camera, view, viewport, logicalHeight))
+                        coverage = 0;
                 }
             }
-            if (count != 0 && (!visible || saved->firstIndex != first + count))
+            if (count != 0 && (coverage != batchCoverage || saved->firstIndex != first + count))
             {
                 HdWorldChunk mesh = {};
                 mesh.mesh = fixedBillboards.mesh;
                 mesh.indices = fixedBillboardIndices;
                 mesh.count = count;
                 vid_pass(material);
-                hd_world_submit(&mesh, &model, camera, view, viewport, logicalHeight, -1, -1, 0, -1, 1, 0, first, 0, 1, 0, material, false);
+                hd_world_submit(&mesh, &model, camera, view, viewport, logicalHeight, -1, -1, 0, -1, 1, 0, first, 0, 1, 0, material, false, batchCoverage);
                 ++hd_billboard_batch_draws[bank];
                 count = 0;
             }
-            if (visible)
+            if (coverage != 0)
             {
                 if (count == 0)
+                {
                     first = saved->firstIndex;
+                    batchCoverage = coverage;
+                }
                 count += saved->indexCount;
                 ++hd_billboard_batch_objects[bank];
             }
@@ -6206,11 +6351,11 @@ static bool hd_fixed_billboard_view(sint32 player, const MATRIXF *camera, const 
     return worldSubmissionValid;
 }
 
-static bool hd_billboard_view(sint32 player, float phase, const MATRIXF *camera, const HdViewPose *view, VID_RECT viewport, float logicalHeight)
+static bool hd_billboard_view(sint32 player, float phase, const MATRIXF *camera, const HdViewPose *view, VID_RECT viewport, float logicalHeight, const HdSceneryFade *fade = 0)
 {
     sint32 bank = cubeRendering ? (sint32)cubeFace + 2 : player;
     hd_billboard_batch_draws[bank] = hd_billboard_batch_objects[bank] = 0;
-    if (!hd_fixed_billboard_view(player, camera, view, viewport, logicalHeight))
+    if (!hd_fixed_billboard_view(player, camera, view, viewport, logicalHeight, fade))
         return false;
     if (movingBillboards.mesh == 0)
         return true;
@@ -9618,7 +9763,10 @@ static bool hd_world_view(sint32 player, float phase, VID_RECT viewport)
     hd_fog_uniforms(effectFogUniforms, &view, viewport, logicalHeight);
     effectFogActive = true;
     vid_pass(worldMaterial);
-    if (!hd_world_batch_view(player, &camera, &view, viewport, logicalHeight) || !hd_static_world_view(player, phase, &camera, &view, viewport, logicalHeight) || !hd_billboard_view(player, phase, &camera, &view, viewport, logicalHeight))
+    sint32 objectFirst = 0, objectCount = 0;
+    hd_chunk_range(&view, 0x4800, &objectFirst, &objectCount);
+    const HdSceneryFade *scenery = hd_scenery_view(player, &view, objectFirst, objectCount);
+    if (!hd_world_batch_view(player, &camera, &view, viewport, logicalHeight) || !hd_static_world_view(player, phase, &camera, &view, viewport, logicalHeight, scenery) || !hd_billboard_view(player, phase, &camera, &view, viewport, logicalHeight, scenery))
         return false;
     for (sint32 chunk = 0; chunk < worldChunkCount; ++chunk)
     {
@@ -9633,8 +9781,6 @@ static bool hd_world_view(sint32 player, float phase, VID_RECT viewport)
         if (!hd_world_geometry(world, &model, &camera, &view, viewport, logicalHeight, -1, 0, hd_world_group(&view, chunk), 0, 0, true, false))
             return false;
     }
-    sint32 objectFirst = 0, objectCount = 0;
-    hd_chunk_range(&view, 0x4800, &objectFirst, &objectCount);
     for (uint32 i = 0; i < worldObjectCount; ++i)
     {
         const HdObjectEntry *entry = worldObjects + i;
@@ -9649,13 +9795,25 @@ static bool hd_world_view(sint32 player, float phase, VID_RECT viewport)
                     return false;
                 ++hd_destruction_draws;
             }
-        if (!hd_object_visible(entry, &view, objectFirst, objectCount))
+        bool visible = hd_object_visible(entry, &view, objectFirst, objectCount);
+        bool fades = scenery != 0 && entry->kind < 2 && entry->chunk >= 0;
+        uint8 coverage = fades ? hd_scenery_coverage(scenery, entry->chunk, objectFirst, objectCount) : 0;
+        if (!visible && coverage == 0)
             continue;
-        if (hd_fixed_billboard_match(i) && worldDefinitions[entry->current.definition].semiRevision == worldSemiRevision && worldDefinitions[entry->current.definition].semiCount == 0)
+        bool fixed = hd_fixed_billboard_match(i);
+        if (!visible && !fixed && !hd_static_world_candidate(entry))
+            continue;
+        if (fixed && ((coverage == 0 && fades) ||
+            (worldDefinitions[entry->current.definition].semiRevision == worldSemiRevision && worldDefinitions[entry->current.definition].semiCount == 0)))
             continue;
         MATRIXF model;
         hd_object_matrix(entry, phase, &camera, &model);
-        if (!hd_world_geometry(worldDefinitions + entry->current.definition, &model, &camera, &view, viewport, logicalHeight, entry->current.light, entry->current.orderOffset, group, entry->ordinal, entry->pieceCount, !entry->current.billboard, !(hd_static_world_match(i, &model) || hd_billboard_match(i, player, &model))))
+        bool batched = hd_static_world_match(i, &model);
+        if (!fades || (!fixed && !batched))
+            coverage = visible ? HD_SCENERY_SOLID : 0;
+        if (coverage == 0)
+            continue;
+        if (!hd_world_geometry(worldDefinitions + entry->current.definition, &model, &camera, &view, viewport, logicalHeight, entry->current.light, entry->current.orderOffset, group, entry->ordinal, entry->pieceCount, !entry->current.billboard, !(batched || fixed || hd_billboard_match(i, player, &model)), coverage))
             return false;
         ++hd_world_object_draws;
     }
