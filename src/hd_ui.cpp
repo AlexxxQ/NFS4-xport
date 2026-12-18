@@ -8,6 +8,7 @@
 #include "hd_frontend.h"
 #include "hd_sampling.h"
 #include "hd_ui.h"
+#include "psx_gpu.h"
 #include "eaclib/psx/eaclib.h"
 #include "game/common/frame.h"
 #include "game/psx/draw.h"
@@ -137,7 +138,8 @@ static const uint8 uiDisplayBackgroundSlot = uiAudioBackgroundSlot + 1;
 static const uint8 uiControllerBackgroundSlot = uiDisplayBackgroundSlot + 1;
 static const uint8 uiStandingsBackgroundSlot = uiControllerBackgroundSlot + 1;
 static const uint8 uiFinalStandingsBackgroundSlot = uiStandingsBackgroundSlot + 1;
-static const uint8 uiUserBackgroundStart = uiFinalStandingsBackgroundSlot + 1;
+static const uint8 uiStartupBackgroundSlot = uiFinalStandingsBackgroundSlot + 1;
+static const uint8 uiUserBackgroundStart = uiStartupBackgroundSlot + 1;
 static const uint8 uiUserBackgroundCount = 6;
 static const uint8 uiTVStart = uiUserBackgroundStart + uiUserBackgroundCount;
 static const uint8 uiTVPictures = 31;
@@ -160,6 +162,7 @@ static VID_MATERIAL *uiCompositeMaterials[2];
 static sint32 uiPreparedWidth;
 static sint32 uiPreparedHeight;
 static bool uiPreparedBackdropFilter;
+static uint64 uiStartupBackgroundDeadline;
 uint32 hd_ui_frontend_models = 1;
 uint32 hd_ui_unknown_pages;
 uint32 hd_ui_enabled = 1;
@@ -374,6 +377,8 @@ static void hd_ui_load_image(uint8 slot)
         strcpy(name, "ztrnstd.hbg");
     else if (slot == uiFinalStandingsBackgroundSlot)
         strcpy(name, "ztrnst1.hbg");
+    else if (slot == uiStartupBackgroundSlot)
+        strcpy(name, "ztitle.hbg");
     else if (slot >= uiUserBackgroundStart)
         sprintf(name, "zuser%d.hbg", sint32(slot - uiUserBackgroundStart));
     else if (slot == uiTrophyRoomBackgroundSlot)
@@ -459,17 +464,12 @@ static bool hd_ui_image_ready(uint8 slot)
     return uiOverrideTextures[slot] != 0;
 }
 
-static void hd_ui_replace_image(uint32 first, uint8 slot, sint32 x, sint32 y,
-                                sint32 width, sint32 height, uint32 color)
+static bool hd_ui_append_image(uint8 slot, sint32 x, sint32 y, sint32 width, sint32 height,
+                               uint32 color)
 {
-    if (!hd_ui_image_ready(slot))
-        return;
-    // The original PSX ordering table still contains the stock artwork.
-    // Replace only its commands in the HD renderer's capture.
-    uiBuild.count = first;
     HdUiCommand *command = hd_ui_append(4);
     if (command == 0)
-        return;
+        return false;
     command->clut = slot;
     for (sint32 i = 0; i < 4; ++i)
     {
@@ -481,6 +481,17 @@ static void hd_ui_replace_image(uint32 first, uint8 slot, sint32 x, sint32 y,
         command->v[i] = mainTV ? (command->y[i] - uiTVTop) / uiTVHeight : v;
         command->color[i] = color;
     }
+    return true;
+}
+
+static void hd_ui_replace_image(uint32 first, uint8 slot, sint32 x, sint32 y,
+                                sint32 width, sint32 height, uint32 color)
+{
+    if (!hd_ui_image_ready(slot))
+        return;
+    // Replace only the HD capture of the original PSX artwork.
+    uiBuild.count = first;
+    hd_ui_append_image(slot, x, y, width, height, color);
 }
 
 static uint32 hd_ui_image_fade(sint32 fade)
@@ -1743,6 +1754,42 @@ bool hd_ui_present(void)
     return vid_end() != 0;
 }
 
+void hd_ui_startup_background(void)
+{
+    if (xport_hd == 0 || xport_is_headless() || hd_ui_enabled == 0 || uiStartupBackgroundDeadline != 0)
+        return;
+    if (!uiOverrideChecked[uiStartupBackgroundSlot])
+        hd_ui_load_image(uiStartupBackgroundSlot);
+    if (uiOverrideTextures[uiStartupBackgroundSlot] == 0)
+        return;
+
+    hd_ui_begin_frame(0);
+    hd_ui_frontend_frame(true);
+    const bool added = hd_ui_append_image(uiStartupBackgroundSlot, 0, 0, 512, 256, 0xffffff);
+    hd_ui_end_frame();
+    if (added && hd_ui_present())
+    {
+        // Keep vblank scanout from replacing the title during front-end startup.
+        gpu_frame_begin();
+        uiStartupBackgroundDeadline = xport_timer_get() + 2000000;
+    }
+}
+
+void hd_ui_end_startup_background(bool waitForTitle)
+{
+    if (uiStartupBackgroundDeadline != 0)
+    {
+        // Front-end initialization counts toward the title's display time.
+        while (waitForTitle && xport_timer_get() < uiStartupBackgroundDeadline && xport_poll())
+        {
+            systemtask(0);
+            xport_timer_wait_frame(xport_frame() + 1);
+        }
+        gpu_frame_end();
+        uiStartupBackgroundDeadline = 0;
+    }
+}
+
 bool hd_ui_preview(void)
 {
     hd_frontend_sample(1);
@@ -1803,6 +1850,7 @@ bool hd_ui_preview(void)
 
 void hd_ui_release(void)
 {
+    hd_ui_end_startup_background(false);
     hd_ui_invalidate();
     FramePresentation::ReleaseOriginal();
     free(uiBuild.commands);

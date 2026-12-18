@@ -77,7 +77,7 @@ BW::tContext *gCurrContext;
 DRender::tView *gVi2;
 sint32 BWorld::gChunkCount;
 Car::tObj *BW::gCopCarObj;
-tBuildEntry BWorld::gChunkBuildList[36];
+tBuildEntry BWorld::gChunkBuildList[Track::MaxVisibleChunks];
 
 void SetContext(sint32 contextHandle);
 
@@ -232,7 +232,7 @@ sint32 SetupChunkBuildList(DRender::tView *Vi)
     tBuildEntry *entry = BWorld::gChunkBuildList;
     sint32 chunkCount = 0;
     sint32 currentChunk = gCurrContext->currentChunk;
-    sint16 *view = reinterpret_cast<sint16 *>(Track::gInViewList) + currentChunk * 32;
+    const sint16 *view = Track::gInViewList[currentChunk];
     sint32 totalVisChunks = Track::gInViewCount[currentChunk];
     for (sint32 viewInd = 0; viewInd < totalVisChunks; ++viewInd, ++view)
     {

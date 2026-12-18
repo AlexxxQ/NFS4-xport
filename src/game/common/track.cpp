@@ -5,6 +5,7 @@
 #include <string.h>
 #include "xport.h"
 #include "hd_sampling.h"
+#include "hd.h"
 #include "eaclib/psx/eaclib.h"
 #include "game/common/bworld.h"
 #include "game/common/carobj.h"
@@ -46,15 +47,14 @@ struct shapetbl;
 struct Track::tMaterialController
 {
     sint16 type;
-    uint8 textureMax;
-    char pad;
+    uint16 textureMax;
     uint8 uv0;
     uint8 uv1;
     uint8 uv2;
     uint8 uv3;
     char textureCount;
     uint8 interval;
-    sint16 pmxIndex;
+    sint32 pmxIndex;
     Track::tMaterial *matPtr;
 };
 
@@ -67,7 +67,8 @@ struct tSaveSurface
 static sint32 initialArtCapacity;
 static sint32 materialCount;
 static Track::MultiPalette *gTempMultiPalInfo;
-static Track::MipMap *gTempMipMapInfo;
+static sint32 trackPaletteCount;
+static sint32 *trackMipmaps;
 sint32 gtrackNumber;
 Track::tArtresource gInitialArt;
 Group *gPersistObjDef;
@@ -86,121 +87,114 @@ SimpleMem *Track::mem;
 Track::tMaterialController *Track::gMatController;
 Draw::tPixMap Track::gReflectionMaps[4];
 
-void AllocArtResource(Track::tArtresource *artRes, sint32 numPmx)
+static void track_load_error(const char *message)
 {
-    FUNCTION_MARKER(0x800B9398, "NFS4.EXE");
-    if (artRes == &gInitialArt)
-        initialArtCapacity = numPmx;
-    artRes->id = -1;
-    artRes->basePmxCount = 0;
-    artRes->pPmx = reinterpret_cast<Draw::tPixMap *>(BWAllocMem(((uint32)numPmx << 4)));
-    artRes->shapeCount = 0;
-    artRes->shapeFile = 0;
+    xport_message_error("NFS4 track textures", message);
+    exit(EXIT_FAILURE);
 }
 
-void InitArtResources(void)
+static void reserve_track_pixmaps(sint32 needed)
 {
-    FUNCTION_MARKER(0x800B93D8, "NFS4.EXE");
-    AllocArtResource(&gInitialArt, 0x352);
-    Track::materials = reinterpret_cast<Track::tMaterial *>(BWAllocMem(0xd48));
+    if (needed <= initialArtCapacity)
+        return;
+    const sint32 capacity = initialArtCapacity > 0 && initialArtCapacity <= INT32_MAX / 2 &&
+        needed < initialArtCapacity * 2 ? initialArtCapacity * 2 : needed;
+    if ((size_t)capacity > SIZE_MAX / sizeof(*gInitialArt.pPmx))
+        track_load_error("The track pixmap table is too large.");
+    Draw::tPixMap *pixmaps = static_cast<Draw::tPixMap *>(realloc(gInitialArt.pPmx, (size_t)capacity * sizeof(*pixmaps)));
+    if (pixmaps == 0)
+        track_load_error("Could not allocate the track pixmap table.");
+    gInitialArt.pPmx = pixmaps;
+    initialArtCapacity = capacity;
 }
 
 void DeInitArtResources(void)
 {
     FUNCTION_MARKER(0x800B9408, "NFS4.EXE");
-    gInitialArt.pPmx = 0;
+    free(gInitialArt.pPmx);
+    free(Track::materials);
+    free(Track::gMatController);
+    gInitialArt = {};
+    Track::materials = 0;
+    Track::gMatController = 0;
+    Track::gControllerCount = 0;
     initialArtCapacity = 0;
     materialCount = 0;
 }
 
-void LoadShapesAndMakePmx(char *shapefile, Draw::tPixMap *pmxList, sint32 loadFlags, sint32 x, sint32 y)
+static void LoadShapesAndMakePmx(char *shapefile, sint32 shapeCount, Draw::tPixMap *pmxList, sint32 loadFlags, sint32 x, sint32 y)
 {
     FUNCTION_MARKER(0x800B942C, "NFS4.EXE");
-    sint32 cluttype = -1;
-    gTempMipMapInfo = 0;
-    if (TrackSpec::gSpec.fogstate != 0)
+    const bool fog = TrackSpec::gSpec.fogstate != 0;
+    const sint32 cluttype = fog ? -3 : -1;
+    gTempMultiPalInfo = static_cast<Track::MultiPalette *>(malloc((size_t)shapeCount * sizeof(*gTempMultiPalInfo)));
+    trackPaletteCount = 0;
+    if (gTempMultiPalInfo == 0)
+        track_load_error("Could not allocate the track palette table.");
+
+    sint32 *mipByName = 0;
+    if (fog)
     {
-        cluttype = -3;
-        gTempMipMapInfo = static_cast<Track::MipMap *>(reservememadr("mipmapinf", 32 * sizeof(Track::MipMap), 0x10));
-        for (sint32 cnt = 0; cnt < 32; ++cnt)
+        mipByName = static_cast<sint32 *>(calloc(65536, sizeof(*mipByName)));
+        trackMipmaps = static_cast<sint32 *>(malloc((size_t)shapeCount * sizeof(*trackMipmaps)));
+        if (mipByName == 0 || trackMipmaps == 0)
+            track_load_error("Could not allocate the track mipmap table.");
+        for (sint32 i = 0; i < shapeCount; ++i)
         {
-            gTempMipMapInfo[cnt].code[0] = 0xFFFF;
-            gTempMipMapInfo[cnt].code[1] = 0xFFFF;
+            char name[4];
+            shapename(shapefile, i, name);
+            if (name[0] == 'Z' && name[1] == 'Z')
+                mipByName[(uint8)name[2] * 256 + (uint8)name[3]] = i + 1;
         }
-    }
-    gTempMultiPalInfo = static_cast<Track::MultiPalette *>(reservememadr("mpalinfo", 128 * sizeof(Track::MultiPalette), 0x10));
-    for (sint32 pcnt = 127; pcnt >= 0; --pcnt)
-    {
-        gTempMultiPalInfo[pcnt].palnum = -1;
-        gTempMultiPalInfo[pcnt].origshapeindex = -1;
     }
 
     DrawSync(0);
-    sint32 mipmapcounter = 0;
-    sint32 paletteCount = 0;
-    Draw::tPixMap *pPmx = pmxList;
-    for (sint32 i = 0; i < (sint32)shapecount(shapefile); ++i)
+    for (sint32 i = 0; i < shapeCount; ++i)
     {
         char *shape = static_cast<char *>(shapepointer(shapefile, i));
-        if (shape == 0)
-            continue;
-
+        Draw::tPixMap *pPmx = pmxList + i;
         char name[4];
         shapename(shapefile, i, name);
         sint32 tempclut = cluttype;
         if (i < 12 || (shape[0] & 3) == 1 || name[0] == '#')
             tempclut = -1;
-        pPmx->pad2 = 0;
         Texture::LoadPmx(0, shape, loadFlags | 2, x, y, tempclut, tempclut, pPmx);
 
         if (name[0] == '!')
         {
-            Track::MultiPalette &palette = gTempMultiPalInfo[paletteCount++];
+            Track::MultiPalette &palette = gTempMultiPalInfo[trackPaletteCount++];
             palette.charcode[0] = (uint8)name[1];
             palette.charcode[1] = (uint8)name[2];
             sint32 palnum = name[3] >= '0' && name[3] <= '9' ? name[3] - '0' : 0;
             palette.palnum = (sint16)palnum;
             palette.actualshapeindex = (sint16)i;
-            if (palnum == 0)
-                palette.origshapeindex = (sint16)i;
-            else
-            {
-                for (sint32 j = 0; j < 128; ++j)
-                {
-                    const Track::MultiPalette &base = gTempMultiPalInfo[j];
-                    if (base.palnum == 0 && base.charcode[0] == palette.charcode[0] && base.charcode[1] == palette.charcode[1])
-                    {
-                        palette.origshapeindex = base.origshapeindex;
-                        break;
-                    }
-                }
-            }
+            palette.origshapeindex = palnum == 0 ? (sint16)i : -1;
         }
-        if (TrackSpec::gSpec.fogstate != 0 && name[0] == 'Z')
+        if (fog)
         {
-            uint16 icode[2] = {(uint8)name[2], (uint8)name[3]};
-            if (name[1] == 'R' && (shape[0] & 3) == 1)
+            trackMipmaps[i] = -1;
+            if (name[0] == 'Z' && name[1] == 'R' && (shape[0] & 3) == 1)
             {
-                Track::MipMap &mipmap = gTempMipMapInfo[mipmapcounter++];
-                mipmap.code[0] = icode[0];
-                mipmap.code[1] = icode[1];
-                mipmap.shapeParentIndex = i;
-                mipmap.mipMapIndex = i;
-            }
-            else if (name[1] == 'Z')
-            {
-                for (sint32 j = 0; j < 32; ++j)
-                {
-                    Track::MipMap &mipmap = gTempMipMapInfo[j];
-                    if (mipmap.code[0] == icode[0] && mipmap.code[1] == icode[1])
-                    {
-                        mipmap.mipMapIndex = i;
-                        break;
-                    }
-                }
+                sint32 mip = mipByName[(uint8)name[2] * 256 + (uint8)name[3]];
+                trackMipmaps[i] = mip != 0 ? mip - 1 : i;
             }
         }
-        ++pPmx;
+    }
+    free(mipByName);
+    for (sint32 i = 0; i < trackPaletteCount; ++i)
+    {
+        Track::MultiPalette &palette = gTempMultiPalInfo[i];
+        if (palette.palnum == 0)
+            continue;
+        for (sint32 j = 0; j < trackPaletteCount; ++j)
+        {
+            const Track::MultiPalette &base = gTempMultiPalInfo[j];
+            if (base.palnum == 0 && base.charcode[0] == palette.charcode[0] && base.charcode[1] == palette.charcode[1])
+            {
+                palette.origshapeindex = base.origshapeindex;
+                break;
+            }
+        }
     }
 }
 
@@ -208,7 +202,7 @@ void LoadShapesAndMakePmx_EnvMap(char *shapefile, Draw::tPixMap *pmxList, sint32
 {
     FUNCTION_MARKER(0x800B9778, "NFS4.EXE");
     Draw::tPixMap *pPmx = pmxList;
-    for (sint32 i = 0; i < (sint32)shapecount(shapefile); ++i)
+    for (uint32 i = 0; i < shapecount(shapefile) && i < sizeof(Track::gReflectionMaps) / sizeof(*pmxList); ++i)
     {
         char *shape = static_cast<char *>(shapepointer(shapefile, i));
         if (shape != 0)
@@ -248,24 +242,31 @@ void TexturesLoadInitial(void)
         ext = GameSetup::gData.Weather == 0 ? night : wetNight;
     gInitialArt.shapeFile = static_cast<char *>(loadshapeadr(Track::MakeTrackPathName(ext), 0));
     if (gInitialArt.shapeFile == 0)
-        for (;;)
-        {
-        }
+        track_load_error("Could not open the track texture archive.");
     Texture::ResetPaletteSharing();
-    gInitialArt.shapeCount = shapecount(gInitialArt.shapeFile);
-    LoadShapesAndMakePmx(gInitialArt.shapeFile, gInitialArt.pPmx, 0x40, 0x100, 0);
+    const uint32 shapeCount = shapecount(gInitialArt.shapeFile);
+    if (shapeCount < 12 || shapeCount > INT16_MAX + 1u)
+        track_load_error("The track texture archive has an invalid number of entries.");
+    gInitialArt.id = -1;
+    gInitialArt.shapeCount = (sint32)shapeCount;
+    reserve_track_pixmaps(gInitialArt.shapeCount + 1);
+    memset(gInitialArt.pPmx, 0, (size_t)gInitialArt.shapeCount * sizeof(*gInitialArt.pPmx));
+    LoadShapesAndMakePmx(gInitialArt.shapeFile, gInitialArt.shapeCount, gInitialArt.pPmx, 0x40, 0x100, 0);
     Draw::tPixMap spike = *gSpikeBeltPixmap;
     gInitialArt.pPmx[gInitialArt.shapeCount] = spike;
     gInitialArt.shapeCount = (gInitialArt.shapeCount + 1);
     gInitialArt.pmxCount = gInitialArt.shapeCount;
     gInitialArt.basePmxCount = gInitialArt.shapeCount;
+    Texture::ResetPaletteSharing();
     purgememadr(gInitialArt.shapeFile);
-    Hrz::GetHorizonPixMap(gInitialArt.pPmx);
+    gInitialArt.shapeFile = 0;
+    memset(Track::gReflectionMaps, 0, sizeof(Track::gReflectionMaps));
     char *tmpShapes = static_cast<char *>(loadshapeadr(Track::MakeTrackPathName(reflection), 0));
     if (tmpShapes != 0)
     {
         Texture::ResetPaletteSharing();
         LoadShapesAndMakePmx_EnvMap(tmpShapes, Track::gReflectionMaps, 0x3e0, 0);
+        Texture::ResetPaletteSharing();
         purgememadr(tmpShapes);
     }
 }
@@ -410,7 +411,7 @@ void Track::AnimateTextures(void)
             sint32 textureCount = (uint8)controlPtr->textureCount;
             if (textureCount == 0)
                 abort();
-            controlPtr->matPtr->pmxIndex = (sint16)((uint16)controlPtr->pmxIndex + frame % textureCount);
+            controlPtr->matPtr->pmxIndex = controlPtr->pmxIndex + frame % textureCount;
         }
         ++controlPtr;
     }
@@ -420,7 +421,7 @@ sint32 Track::GetProperMultiPalShapeIndex(sint32 shapeindex, sint32 paletteindex
 {
     FUNCTION_MARKER(0x800B9B74, "NFS4.EXE");
     MultiPalette *info = gTempMultiPalInfo;
-    for (sint32 t = 0; t < 128; ++t, ++info)
+    for (sint32 t = 0; t < trackPaletteCount; ++t, ++info)
         if (info->origshapeindex == shapeindex && info->palnum == paletteindex)
             return info->actualshapeindex;
     return shapeindex;
@@ -452,113 +453,106 @@ void Track::ProcessFlipAndUVFlags(sint32 uvFlag, Draw::tPixMap *inputPmx, Draw::
     hd_texture_alias(inputPmx, outputPmx);
 }
 
-void Track::AssociateSingleMaterial(Trk::Material *inputMat, Track::tMaterial *outputMat, Track::tArtresource *art)
+static sint32 append_track_pixmaps(sint32 count)
 {
-    FUNCTION_MARKER(0x800B9D2C, "NFS4.EXE");
-    outputMat->flag = inputMat->flag;
-    for (sint32 animCount = 0; animCount == 0 || animCount < (uint8)inputMat->textureCount; ++animCount)
+    const sint32 first = gInitialArt.pmxCount;
+    if (count > INT32_MAX - first)
+        track_load_error("The track pixmap table is too large.");
+    reserve_track_pixmaps(first + count);
+    gInitialArt.pmxCount += count;
+    return first;
+}
+
+static void associate_track_material(const Trk::Material &input, Track::tMaterial &output)
+{
+    const sint32 shapeCount = gInitialArt.basePmxCount - 1;
+    const sint32 source = input.shapeIndex;
+    const sint32 shape = (input.flag & 2) != 0 ? Track::GetProperMultiPalShapeIndex(source, input.interval) : source;
+    const bool animated = (input.flag & 4) != 0 && input.textureCount != 0;
+    const bool flip = (input.uvFlag & 0x5e) != 0;
+    const sint32 frames = (animated || flip) && input.textureCount != 0 ? (uint8)input.textureCount : 1;
+    if (source < 0 || source >= shapeCount || shape < 0 || shape > shapeCount - frames)
+        track_load_error("A track material refers to a missing texture or animation frame.");
+
+    output.flag = input.flag;
+    output.pmxIndex = shape;
+    output.mipmapOffset = 0;
+    if (flip)
     {
-        if (inputMat->uvFlag & 0x5e)
-        {
-            sint32 shapeIndex = inputMat->shapeIndex;
-            if (inputMat->flag & 2)
-                shapeIndex = GetProperMultiPalShapeIndex(shapeIndex, inputMat->interval);
-            Draw::tPixMap originalPmx = art->pPmx[shapeIndex + animCount];
-            ProcessFlipAndUVFlags(inputMat->uvFlag, &originalPmx, &art->pPmx[art->pmxCount]);
-            if (animCount == 0)
-                outputMat->pmxIndex = (sint16)art->pmxCount;
-            art->pmxCount = (art->pmxCount + 1);
-        }
-        else
-        {
-            sint32 shapeIndex = inputMat->shapeIndex;
-            if (inputMat->flag & 2)
-                shapeIndex = GetProperMultiPalShapeIndex(shapeIndex, inputMat->interval);
-            if (animCount == 0)
-                outputMat->pmxIndex = (sint16)shapeIndex;
-        }
+        output.pmxIndex = append_track_pixmaps(frames);
+        for (sint32 frame = 0; frame < frames; ++frame)
+            Track::ProcessFlipAndUVFlags(input.uvFlag, gInitialArt.pPmx + shape + frame, gInitialArt.pPmx + output.pmxIndex + frame);
+    }
+
+    if (trackMipmaps == 0 || trackMipmaps[source] < 0)
+        return;
+    output.flag |= 8;
+    const sint32 mip = trackMipmaps[source];
+    if (!animated && output.pmxIndex == source)
+    {
+        output.mipmapOffset = mip - output.pmxIndex;
+        return;
+    }
+
+    const sint32 mipFrames = animated ? frames : 1;
+    const sint32 mipStart = append_track_pixmaps(mipFrames);
+    output.mipmapOffset = mipStart - output.pmxIndex;
+    for (sint32 frame = 0; frame < mipFrames; ++frame)
+    {
+        const sint32 sourceFrame = source + frame;
+        const sint32 mipFrame = sourceFrame < shapeCount ? trackMipmaps[sourceFrame] : -1;
+        // Missing mip levels use the corresponding base image.
+        const sint32 pixmap = mipFrame >= 0 ? mipFrame : shape + frame;
+        Track::ProcessFlipAndUVFlags(input.uvFlag, gInitialArt.pPmx + pixmap, gInitialArt.pPmx + mipStart + frame);
     }
 }
 
-void Track::LinkMaterials(SerializedGroup *group, sint32 length, Track::tMaterial *matList)
+void Track::LinkMaterials(SerializedGroup *group)
 {
     FUNCTION_MARKER(0x800B9E98, "NFS4.EXE");
-    if (group == 0)
-        return;
-    Trk::Material *mats = reinterpret_cast<Trk::Material *>(group + 1);
+    const sint32 length = group->m_length - (sint32)sizeof(*group);
+    const sint32 count = length / (sint32)sizeof(Trk::Material);
+    if (count <= 0 || count > INT16_MAX + 1)
+        track_load_error("The track material table has an invalid number of entries.");
+    const Trk::Material *mats = reinterpret_cast<const Trk::Material *>(group + 1);
+    free(materials);
+    free(gMatController);
+    materials = static_cast<tMaterial *>(malloc((size_t)count * sizeof(*materials)));
+    if (materials == 0)
+        track_load_error("Could not allocate the track material table.");
+    materialCount = count;
     gControllerCount = 0;
     gInitialArt.pmxCount = gInitialArt.basePmxCount;
-    sint32 matCount = (uint32)length / 10;
-    if (matList == materials)
-        materialCount = matCount;
-    for (sint32 i = 0; i < matCount; ++i)
-        if (mats[i].flag & 0x84)
-            ++gControllerCount;
-    if (gControllerCount != 0)
-        gMatController = reinterpret_cast<tMaterialController *>(BWAllocMem(gControllerCount * sizeof(*gMatController)));
+    for (sint32 i = 0; i < count; ++i)
+        gControllerCount += (mats[i].flag & 0x84) != 0;
+    gMatController = gControllerCount != 0 ? static_cast<tMaterialController *>(calloc(gControllerCount, sizeof(*gMatController))) : 0;
+    if (gControllerCount != 0 && gMatController == 0)
+        track_load_error("Could not allocate the track texture animation table.");
+
     sint32 controlIndex = 0;
-    for (sint32 i = 0; i < matCount; ++i, ++mats, ++matList)
+    for (sint32 i = 0; i < count; ++i)
     {
-        AssociateSingleMaterial(mats, matList, &gInitialArt);
-        if (mats->flag & 4)
+        const Trk::Material &input = mats[i];
+        tMaterial &material = materials[i];
+        associate_track_material(input, material);
+        if ((input.flag & 0x84) == 0)
+            continue;
+        tMaterialController &controller = gMatController[controlIndex++];
+        controller.type = input.flag;
+        controller.interval = input.interval != 0 ? input.interval : 1;
+        controller.textureCount = input.textureCount != 0 ? input.textureCount : 1;
+        controller.pmxIndex = material.pmxIndex;
+        controller.matPtr = &material;
+        if ((input.flag & 4) == 0)
         {
-            gMatController[controlIndex].type = mats->flag;
-            gMatController[controlIndex].interval = mats->interval;
-            gMatController[controlIndex].textureCount = mats->textureCount;
-            gMatController[controlIndex].pmxIndex = matList->pmxIndex;
-            gMatController[controlIndex].matPtr = matList;
-            ++controlIndex;
-        }
-        else if (mats->flag & 0x80)
-        {
-            gMatController[controlIndex].type = mats->flag;
-            if (mats->interval == 0)
-                mats->interval = 1;
-            gMatController[controlIndex].interval = mats->interval;
-            gMatController[controlIndex].textureCount = mats->textureCount;
-            gMatController[controlIndex].pmxIndex = matList->pmxIndex;
-            gMatController[controlIndex].matPtr = matList;
-            Draw::tPixMap *pmx = &gInitialArt.pPmx[matList->pmxIndex];
-            gMatController[controlIndex].uv0 = pmx->v0;
-            gMatController[controlIndex].uv1 = pmx->v1;
-            gMatController[controlIndex].uv2 = pmx->v2;
-            gMatController[controlIndex].uv3 = pmx->v3;
-            sint32 d = pmx->v3 - pmx->v0;
-            if (d < 0)
-                d = -d;
-            gMatController[controlIndex].textureMax = d + 1;
-            ++controlIndex;
-        }
-        if (TrackSpec::gSpec.fogstate != 0)
-        {
-            for (sint32 mm = 0; mm < 32; ++mm)
-            {
-                MipMap *info = &gTempMipMapInfo[mm];
-                if ((info->code[0] != 0xffff || info->code[1] != 0xffff) && info->shapeParentIndex == mats->shapeIndex)
-                {
-                    sint32 mipmap_offset = (info->mipMapIndex - info->shapeParentIndex);
-                    matList->flag |= 8;
-                    if (mats->shapeIndex == matList->pmxIndex)
-                    {
-                        matList->mipmap_offset = (char)mipmap_offset;
-                    }
-                    else
-                    {
-                        sint32 shapeIndex = (mats->shapeIndex + mipmap_offset);
-                        Draw::tPixMap originalPmx = gInitialArt.pPmx[shapeIndex];
-                        ProcessFlipAndUVFlags(mats->uvFlag, &originalPmx, &gInitialArt.pPmx[gInitialArt.pmxCount]);
-                        gInitialArt.pmxCount = (gInitialArt.pmxCount + 1);
-                        matList->mipmap_offset = 1;
-                    }
-                }
-            }
+            const Draw::tPixMap &pmx = gInitialArt.pPmx[material.pmxIndex];
+            controller.uv0 = pmx.v0;
+            controller.uv1 = pmx.v1;
+            controller.uv2 = pmx.v2;
+            controller.uv3 = pmx.v3;
+            controller.textureMax = abs(pmx.v3 - pmx.v0) + 1;
         }
     }
-    if (gTempMipMapInfo != 0)
-        purgememadr(gTempMipMapInfo);
-    purgememadr(gTempMultiPalInfo);
-    gInitialArt.shapeFile = 0;
-    gInitialArt.pmxCount = gInitialArt.shapeCount;
 }
 
 void Track::InitPersistentData(SerializedGroup *perGroup)
@@ -579,7 +573,7 @@ void Track::InitPersistentData(SerializedGroup *perGroup)
         switch (group->m_type)
         {
             case 2:
-                LinkMaterials(group, (group->m_length - 16), materials);
+                LinkMaterials(group);
                 break;
             case 7:
                 gPersistObjInst = group->CreateLiteGroup(group, mem);
@@ -626,11 +620,12 @@ void Track::Init(char *tempName)
     if (trackData == 0)
         abort();
     SerializedGroup *trackGroup = static_cast<SerializedGroup *>(loadfileatadr(trackName, trackData));
+    if (trackGroup != 0 && trackFileSize > 0)
+        hd_track_load(trackName, trackGroup, (uint32)trackFileSize);
     SerializedGroup *sourceHeaderGroup = trackGroup->LocateGroupType(0x1f, 0);
     TrackHeader *sourceHeader = reinterpret_cast<TrackHeader *>(sourceHeaderGroup + 1);
     sint32 nativeChunkExtra = (sint32)(sizeof(Chunk) - 112);
     sint32 size = (sint32)((uint32)trackFileSize + 0x9080 + sourceHeader->chunkCount * (uint32)nativeChunkExtra + sizeof(void *));
-    InitArtResources();
     TexturesLoadInitial();
     SimpleMem *pool = new (reservememadr(0, sizeof(SimpleMem), 0)) SimpleMem;
     pool->heap = reservememadr("Track_mem", size, 0);
@@ -647,7 +642,7 @@ void Track::Init(char *tempName)
     copy_track_light_table(Chunk::lightTable, lightGroup);
     lightGroup = trackGroup->LocateGroupType(0x23, 0);
     Chunk::numLight = ((uint32)lightGroup->m_length - 16) >> 2;
-    gInViewList = static_cast<sint16(*)[32]>(mem->Alloc((header->chunkCount * 72), 0));
+    gInViewList = static_cast<ChunkVisibilityRow *>(mem->Alloc(header->chunkCount * sizeof(*gInViewList), 0));
     gInViewCount = static_cast<uint8 *>(mem->Alloc(header->chunkCount, 0));
     mem->Alloc((sint32)(((~(reinterpret_cast<uintptr_t>(mem->freeMem)) + 1)) & (sizeof(void *) - 1)), 0);
     chunkList = static_cast<Chunk *>(mem->Alloc((sint32)((uint32)header->chunkCount * sizeof(*chunkList)), 0));
@@ -663,9 +658,9 @@ void Track::Init(char *tempName)
         SerializedGroup *group = chunkGroup->LocateGroupType(4, 0);
         sint32 count = group->m_num_elements;
         const uint16 *src = reinterpret_cast<const uint16 *>(group + 1);
-        if (count > 36)
-            count = 36;
-        sint16 *visList = reinterpret_cast<sint16 *>(gInViewList) + i * 32;
+        if (count > MaxVisibleChunks)
+            count = MaxVisibleChunks;
+        sint16 *visList = gInViewList[i];
         sint32 j = 0;
         for (sint32 srcDataInd = 0; srcDataInd < count; ++srcDataInd)
         {
@@ -674,11 +669,17 @@ void Track::Init(char *tempName)
                 visList[j++] = value;
         }
         gInViewCount[i] = j;
-        while (j < 36)
+        while (j < MaxVisibleChunks)
             visList[j++] = 0x3ff;
         chunkGroup = nextChunkGroup;
     }
     InitPersistentData(persistentGroup);
+    free(gTempMultiPalInfo);
+    gTempMultiPalInfo = 0;
+    trackPaletteCount = 0;
+    free(trackMipmaps);
+    trackMipmaps = 0;
+    Hrz::GetHorizonPixMap(gInitialArt.pPmx);
     free(trackData);
     mem->ResizeToFit();
     static char groupExt[] = ".grp";
@@ -791,23 +792,33 @@ void Track::LoadObjectKillData(void)
     purgememadr(filePtr);
 }
 
-void SaveSurface::Save(Trk::NewSimQuad *simQuad)
+bool SaveSurface::Save(Trk::NewSimQuad *simQuad)
 {
     FUNCTION_MARKER(0x800BAF0C, "NFS4.EXE");
-    if (fCount <= fMaxCount && simQuad != 0)
+    if (simQuad == 0)
+        return false;
+    if (fCount == fCapacity)
     {
-        fStack[fCount].fSimQuad = simQuad;
-        fStack[fCount].fSurface = simQuad->surface;
-        fCount = (sint16)((uint16)fCount + 1);
+        if (fCapacity > SIZE_MAX / sizeof(*fStack) / 2)
+            return false;
+        size_t capacity = fCapacity == 0 ? 1 : fCapacity * 2;
+        tSaveSurface *stack = static_cast<tSaveSurface *>(realloc(fStack, capacity * sizeof(*fStack)));
+        if (stack == 0)
+            return false;
+        fStack = stack;
+        fCapacity = capacity;
     }
+    fStack[fCount++] = {simQuad, simQuad->surface};
+    return true;
 }
 
-SaveSurface::SaveSurface(sint32 numEntries)
+SaveSurface::SaveSurface(size_t numEntries)
 {
     FUNCTION_MARKER(0x800BAF70, "NFS4.EXE");
-    fMaxCount = (sint16)numEntries;
     fCount = 0;
-    fStack = static_cast<tSaveSurface *>(reservememadr("Surface Save", ((uint32)numEntries << 3), 0));
+    fStack = numEntries <= SIZE_MAX / sizeof(*fStack) ?
+        static_cast<tSaveSurface *>(malloc(numEntries * sizeof(*fStack))) : 0;
+    fCapacity = fStack != 0 ? numEntries : 0;
 }
 
 void SaveSurface::operator delete(void *memory)
@@ -818,22 +829,18 @@ void SaveSurface::operator delete(void *memory)
 SaveSurface::~SaveSurface(void)
 {
     FUNCTION_MARKER(0x800BAFB4, "NFS4.EXE");
-    purgememadr(fStack);
+    free(fStack);
 }
 
 void SaveSurface::RestoreAll(void)
 {
     FUNCTION_MARKER(0x800BAFFC, "NFS4.EXE");
-    for (sint32 i = 0; i < fCount; ++i)
-    {
+    for (size_t i = 0; i < fCount; ++i)
         fStack[i].fSimQuad->surface = fStack[i].fSurface;
-        fStack[i].fSimQuad = 0;
-        fStack[i].fSurface = 0;
-    }
     fCount = 0;
 }
 
-sint16 (*Track::gInViewList)[32];
+Track::ChunkVisibilityRow *Track::gInViewList;
 Trk::ObjectDef **Track::gObjDefs;
 
 sint32 Track::GetChunkCount(void)
@@ -846,7 +853,7 @@ sint32 Track::GetMaterialCount(void)
     return materialCount;
 }
 
-sint32 Track::GetArtCapacity(void)
+sint32 Track::GetPixmapCount(void)
 {
-    return initialArtCapacity;
+    return gInitialArt.pmxCount;
 }

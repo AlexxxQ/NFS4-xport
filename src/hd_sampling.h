@@ -30,6 +30,32 @@ void hd_texture_alias(const Draw::tPixMap *source, const Draw::tPixMap *destinat
 bool hd_texture_region(const Draw::tPixMap *pixmap, HdTextureRegion *region, bool respectPolicy = true);
 void hd_texture_regions_free(void);
 
+inline bool hd_car_glass_facet(sint32 part, sint32 texture, uint16 flags)
+{
+    return (part == 0 || part == 41 || part == 42) &&
+           (texture == 4 || texture == 13) && (flags & 1) != 0;
+}
+
+inline bool hd_car_arch_cutout(sint32 carType, sint32 part, sint32 texture)
+{
+    return carType == 1 && texture == 2 &&
+           (part == 0 || part == 1 || part == 41 || part == 42);
+}
+
+// Reflective paint also needs the exported UVs when drawing its base atlas.
+inline bool hd_car_body_exact_uv(sint32 part, sint32 texture)
+{
+    return texture == 4 || (texture == 1 && (part == 0 || part == 41 || part == 42));
+}
+
+enum { HD_CAR_BODY_EXACT_UV = 1024 };
+
+#define HD_CAR_BODY_UV_GLSL \
+    "bool hdCarBodyUV(uvec4 tex,uint overlay){return (tex.w&32768u)!=0u&&(tex.z&1024u)!=0u&&overlay==0u;}\n"
+
+// Material 4 shares its atlas with body panels that need the stock stripe CLUT.
+enum { HD_CAR_ATLAS_GLASS_ONLY = 16 };
+
 inline bool hd_z3_wheel_upgrade(sint32 carType, sint32 texture, uint32 upgrades)
 {
     return carType == 1 && (upgrades & 2) != 0 && (texture == 19 || texture == 22 || texture == 23);

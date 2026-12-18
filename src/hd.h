@@ -264,6 +264,8 @@ struct HdCarAtlasPage
 {
     uint8 *pixels;
     uint16 size;
+    bool hasAlpha;
+    uint32 alphaTiles[32];
 };
 
 struct HdCarAtlas
@@ -276,13 +278,15 @@ struct HdCarAtlas
 
 bool hd_car_prepare_atlas(HdCarAtlas &atlas, const HdCarAtlasPage *const *pages, uint16 *mapping, uint32 count);
 bool hd_car_bind_atlas(VID_MATERIAL *&material, VID_TEXTURE *atlas);
+bool hd_car_atlas_has_alpha(const HdCarAtlasPage &page, const float uv[3][2]);
 
 #define HD_CAR_ATLAS_GLSL \
     "vec4 hdCarAtlasSample(vec2 uv,vec2 preciseUV,bool exactHD,ivec4 region,uint flags){" \
     "float size=(flags&32768u)!=0u?1024.0:512.0;float scale=size/256.0;" \
     "vec2 p=exactHD?preciseUV*size:uv*scale+vec2(0.5);" \
     "if(!exactHD&&region.z>0&&region.w>0)p=clamp(p,vec2(region.xy)*scale+vec2(0.5),vec2(region.xy+region.zw)*scale-vec2(0.5));" \
-    "p=clamp(p,vec2(0.5),vec2(size-0.5));return texture(uAux4,vec3(p/vec2(textureSize(uAux4,0).xy),float((flags>>8)&63u)));}"
+    "p=clamp(p,vec2(0.5),vec2(size-0.5));vec4 c=texture(uAux4,vec3(p/vec2(textureSize(uAux4,0).xy),float((flags>>8)&63u)));" \
+    "return vec4(c.a>0.0?c.rgb/c.a:vec3(0.0),c.a);}"
 
 void hd_capture_transform(const float source[3][4], HdRenderTransform *result);
 void hd_mix_transform(const float from[3][4], const float to[3][4], const HdRenderTransform *a, const HdRenderTransform *b, float phase, float result[3][4]);
@@ -303,6 +307,7 @@ void hd_capture_sky(void);
 void hd_capture_road(void);
 void hd_capture_feedback(sint32 mode, sint32 firstDepth, sint32 secondDepth, bool advance);
 void hd_capture_track_halos(sint32 player);
+void hd_track_load(const char *name, void *grp, uint32 size);
 void hd_capture_night(sint32 player, const DRender::tView *view);
 void hd_reset_skids(void);
 void hd_capture_skids(sint32 player, const DRender::tView *view);

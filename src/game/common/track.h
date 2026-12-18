@@ -11,18 +11,14 @@
 struct tSaveSurface;
 
 class SaveSurface
-
 {
-public:
-    sint16 fCount;
-
-    sint16 fMaxCount;
-
+    size_t fCount;
+    size_t fCapacity;
     tSaveSurface *fStack;
 
-    void Save(Trk::NewSimQuad *simQuad);
-
-    SaveSurface(sint32 numEntries);
+public:
+    bool Save(Trk::NewSimQuad *simQuad);
+    SaveSurface(size_t numEntries);
 
     ~SaveSurface(void);
     static void operator delete(void *memory);
@@ -38,8 +34,8 @@ public:
     struct tMaterial
     {
         char flag;
-        char mipmap_offset;
-        sint16 pmxIndex;
+        sint32 pmxIndex;
+        sint32 mipmapOffset;
     };
 
     struct tArtresource
@@ -52,8 +48,10 @@ public:
         sint32 basePmxCount;
     };
 
+    enum { MaxVisibleChunks = 36 };
+    using ChunkVisibilityRow = sint16[MaxVisibleChunks];
     static uint8 *gInViewCount;
-    static sint16 (*gInViewList)[32];
+    static ChunkVisibilityRow *gInViewList;
     static Trk::ObjectDef **gObjDefs;
 
     static TrackHeader *header;
@@ -67,13 +65,6 @@ public:
 
     struct tMaterialController;
 
-    struct MipMap
-    {
-        uint16 code[2];
-        sint32 shapeParentIndex;
-        sint32 mipMapIndex;
-    };
-
     struct MultiPalette
     {
         uint8 charcode[2];
@@ -86,15 +77,14 @@ public:
 
     static sint32 GetChunkCount(void);
     static sint32 GetMaterialCount(void);
-    static sint32 GetArtCapacity(void);
+    static sint32 GetPixmapCount(void);
     static void SetTrackNumber(sint32 tracknum);
     static char *MakeTrackPathName(char *ext);
     static char *MakeTrackDataPathName(char *ext);
     static void AnimateTextures(void);
     static sint32 GetProperMultiPalShapeIndex(sint32 shapeindex, sint32 paletteindex);
     static void ProcessFlipAndUVFlags(sint32 uvFlag, Draw::tPixMap *inputPmx, Draw::tPixMap *outputPmx);
-    static void AssociateSingleMaterial(Trk::Material *inputMat, tMaterial *outputMat, tArtresource *art);
-    static void LinkMaterials(SerializedGroup *group, sint32 length, tMaterial *matList);
+    static void LinkMaterials(SerializedGroup *group);
     static void InitPersistentData(SerializedGroup *perGroup);
     static void Init(char *tempName);
     static void DeInit(void);

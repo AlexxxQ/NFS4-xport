@@ -157,9 +157,12 @@ bool Render::RestoreOriginalObservation(void)
     return true;
 }
 
-void Render::ResetState(void)
+void Render::ResetState(bool restoreOriginal)
 {
-    FramePresentation::RestoreOriginal();
+    if (restoreOriginal)
+        FramePresentation::RestoreOriginal();
+    else
+        FramePresentation::DiscardOriginal();
     originalWorldViews = 0;
     memset(&originalObservation, 0, sizeof(originalObservation));
     preparedViewsValid = false;
@@ -536,7 +539,8 @@ void Render::InitTrackRenderPostSim(void)
 void Render::KillTrackRender(void)
 {
     FUNCTION_MARKER(0x800B3820, "NFS4.EXE");
-    ResetState();
+    // The loading screen replaces the race frame, so discard its deferred draws.
+    ResetState(false);
     hd_release_level();
     Draw::DeInitRenderEngine();
     DrawC::KillRenderingData();

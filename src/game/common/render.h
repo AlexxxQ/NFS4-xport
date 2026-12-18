@@ -17,7 +17,7 @@ public:
     static void CreatePlayerViews(void);
     static void CreatePauseMenuViews(void);
     static void CreateViews(void);
-    static void ResetState(void);
+    static void ResetState(bool restoreOriginal = true);
     static bool RestoreOriginalObservation(void);
     static uint32 DeferredWorldViews(void);
     static bool RestoreWorld(void);

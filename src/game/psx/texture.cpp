@@ -26,70 +26,53 @@ Draw::tPixMap *gMenuPixmap[8];
 Draw::tPixMap gMenuPixmapAlloc[8];
 sint32 Texture::CarColor;
 sint32 Texture::palNum;
-sint32 Texture::gNum4bitPal;
-sint32 Texture::gNum8bitPal;
 Texture::pal8bit *Texture::palCopy;
-Draw::tPixMap **Texture::gP4bitPmx;
-Draw::tPixMap **Texture::gP8bitPmx;
-char **Texture::gPalette4bit;
-char **Texture::gPalette8bit;
+
+struct SharedPalette
+{
+    const char *colors;
+    const Draw::tPixMap *pixmap;
+};
+
+static SharedPalette *sharedPalettes[2];
+static size_t sharedPaletteCounts[2];
+static size_t sharedPaletteCapacities[2];
 
 void Texture::InitPaletteSharing(void)
 {
     FUNCTION_MARKER(0x800DF5B4, "NFS4.EXE");
-    gNum4bitPal = 0;
-    gNum8bitPal = 0;
-    gP4bitPmx = reinterpret_cast<Draw::tPixMap **>(reservememadr("pshare 4", 512 * sizeof(*gP4bitPmx), 0x10));
-    gP8bitPmx = reinterpret_cast<Draw::tPixMap **>(reservememadr("pshare 8", 64 * sizeof(*gP8bitPmx), 0x10));
-    gPalette4bit = reinterpret_cast<char **>(reservememadr("pal 4bit", 512 * sizeof(*gPalette4bit), 0x10));
-    gPalette8bit = reinterpret_cast<char **>(reservememadr("pal 8bit", 64 * sizeof(*gPalette8bit), 0x10));
+    ResetPaletteSharing();
 }
 
 void Texture::DeInitPaletteSharing(void)
 {
     FUNCTION_MARKER(0x800DF630, "NFS4.EXE");
-    purgememadr(gP4bitPmx);
-    purgememadr(gP8bitPmx);
-    purgememadr(gPalette4bit);
-    purgememadr(gPalette8bit);
+    for (sint32 bpp = 0; bpp < 2; ++bpp)
+    {
+        free(sharedPalettes[bpp]);
+        sharedPalettes[bpp] = 0;
+        sharedPaletteCounts[bpp] = sharedPaletteCapacities[bpp] = 0;
+    }
 }
 
 void Texture::ResetPaletteSharing(void)
 {
     FUNCTION_MARKER(0x800DF678, "NFS4.EXE");
-    gNum4bitPal = 0;
-    gNum8bitPal = 0;
+    sharedPaletteCounts[0] = sharedPaletteCounts[1] = 0;
 }
 
 sint32 Texture::CheckForSharedPalette(sint32 test, char *data, Draw::tPixMap *pmx, sint32 bpp)
 {
     FUNCTION_MARKER(0x800DF688, "NFS4.EXE");
-    if (test == 0)
+    if (test == 0 || (uint32)bpp >= 2)
         return 0;
-    sint32 paletteCount = bpp == 0 ? gNum4bitPal : gNum8bitPal;
-    char **palettes = bpp == 0 ? gPalette4bit : gPalette8bit;
-    sint32 wordCount = bpp == 0 ? 8 : 128;
-    for (sint32 i = 0; i < paletteCount; ++i)
+    const size_t bytes = bpp == 0 ? 32 : 512;
+    for (size_t i = 0; i < sharedPaletteCounts[bpp]; ++i)
     {
-        char *indata = data;
-        char *checkdata = palettes[i];
-        sint32 j = 0;
-        do
+        const SharedPalette &palette = sharedPalettes[bpp][i];
+        if (memcmp(data, palette.colors, bytes) == 0)
         {
-            uint32 checkWord;
-            uint32 inputWord;
-            memcpy(&checkWord, checkdata, 4);
-            checkdata += 4;
-            memcpy(&inputWord, indata, 4);
-            indata += 4;
-            if (inputWord != checkWord)
-                break;
-            ++j;
-        } while (j < wordCount);
-        if (j == wordCount)
-        {
-            Draw::tPixMap shared = *(bpp == 0 ? gP4bitPmx[i] : gP8bitPmx[i]);
-            *pmx = shared;
+            *pmx = *palette.pixmap;
             return 1;
         }
     }
@@ -99,20 +82,21 @@ sint32 Texture::CheckForSharedPalette(sint32 test, char *data, Draw::tPixMap *pm
 void Texture::AddSharedPalette(char *ptr_to_data, Draw::tPixMap *ptr_to_pmx, sint32 bpp)
 {
     FUNCTION_MARKER(0x800DF7BC, "NFS4.EXE");
-    if (bpp == 0)
+    if ((uint32)bpp >= 2)
+        return;
+    if (sharedPaletteCounts[bpp] == sharedPaletteCapacities[bpp])
     {
-        sint32 index = gNum4bitPal;
-        gPalette4bit[index] = ptr_to_data;
-        gP4bitPmx[index] = ptr_to_pmx;
-        gNum4bitPal = (index + 1);
+        const size_t previous = sharedPaletteCapacities[bpp];
+        if (previous > SIZE_MAX / sizeof(SharedPalette) / 2)
+            return;
+        const size_t capacity = previous != 0 ? previous * 2 : 16;
+        SharedPalette *palettes = static_cast<SharedPalette *>(realloc(sharedPalettes[bpp], capacity * sizeof(*palettes)));
+        if (palettes == 0)
+            return;
+        sharedPalettes[bpp] = palettes;
+        sharedPaletteCapacities[bpp] = capacity;
     }
-    else if (bpp == 1)
-    {
-        sint32 index = gNum8bitPal;
-        gPalette8bit[index] = ptr_to_data;
-        gP8bitPmx[index] = ptr_to_pmx;
-        gNum8bitPal = (index + 1);
-    }
+    sharedPalettes[bpp][sharedPaletteCounts[bpp]++] = {ptr_to_data, ptr_to_pmx};
 }
 
 void Texture::InitClut(void)
@@ -394,7 +378,13 @@ void Texture::LoadPmx(char *f, char *n, sint32 ctrl, sint32 rx, sint32 ry, sint3
             if (cx == -1)
                 GetClutId(bpp, &cx, &cy);
             else if (cx == -3)
-                pmx->pad2 = (uint16)TextureProcess::DepthColorCluts(paletteData, clutptr->width);
+            {
+                const sint32 depthPalette = TextureProcess::DepthColorCluts(paletteData, clutptr->width);
+                if (depthPalette >= 0)
+                    pmx->pad2 = (uint16)depthPalette;
+                else
+                    GetClutId(bpp, &cx, &cy);
+            }
             else if (cx == -2)
             {
                 cy = 160;

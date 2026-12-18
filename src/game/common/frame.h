@@ -45,6 +45,7 @@ public:
     static bool DeferFlat(void *marker, const uint32 position[4], uint32 color, uint8 code);
     static void BuildOriginalQuads(void);
     static bool RestoreOriginal(void);
+    static void DiscardOriginal(void);
     static void ReleaseOriginal(void);
 };
 

@@ -182,6 +182,7 @@ void DoTitleScreen(void)
     movfxya(tempShp2, 0, 0);
     settrans(1);
     Quick_DD(0, 1, 0);
+    hd_ui_startup_background();
     purgememadr(creditShapeFile);
     creditShapeFile = 0;
     titleScreenDisplayed = 1;

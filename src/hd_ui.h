@@ -47,6 +47,8 @@ void hd_ui_frontend_3d(void);
 void hd_ui_frontend_marker(uint32 token);
 uint32 hd_ui_image_start(void);
 void hd_ui_main_background(uint32 first, uint8 language, sint32 fade);
+void hd_ui_startup_background(void);
+void hd_ui_end_startup_background(bool waitForTitle);
 void hd_ui_track_background(uint32 first, sint32 fade);
 void hd_ui_records_background(uint32 first, sint32 fade);
 void hd_ui_standings_background(uint32 first, sint32 fade, bool finalStandings);

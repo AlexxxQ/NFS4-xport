@@ -146,6 +146,8 @@ void TextureProcess::ColorClut(sint32 level, sint32 maxlevel, char *data, sint32
 sint32 TextureProcess::DepthColorCluts(char *data, sint32 numentry)
 {
     FUNCTION_MARKER(0x800E0AC0, "NFS4.EXE");
+    if (TP::gZPaletteSystem.numdepthclut >= (sint32)(sizeof(gClutDepth) / sizeof(*gClutDepth)))
+        return -1;
     DrawSync(0);
     for (sint32 i = 0; i < 16; ++i)
     {

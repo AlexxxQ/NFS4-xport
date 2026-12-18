@@ -425,14 +425,21 @@ bool FramePresentation::RestoreOriginal(void)
     return true;
 }
 
-void FramePresentation::ReleaseOriginal(void)
+void FramePresentation::DiscardOriginal(void)
 {
-    RestoreOriginal();
-    gpu_render_list_free(originalFrame);
-    originalFrame = 0;
+    gpu_set_raster(1);
     originalPending = false;
     originalPagePending = false;
     originalRegionValid = false;
+    BeginOriginal();
+}
+
+void FramePresentation::ReleaseOriginal(void)
+{
+    RestoreOriginal();
+    DiscardOriginal();
+    gpu_render_list_free(originalFrame);
+    originalFrame = 0;
     free(originalGlyphs);
     originalGlyphs = 0;
     originalGlyphCount = originalGlyphCapacity = 0;
@@ -537,6 +544,7 @@ FramePresentation::FramePresentation(void)
     {
         activeFrame = this;
         gpu_frame_begin();
+        hd_ui_end_startup_background(true);
         xport_poll();
         requestedHd = xport_hd != 0;
         if (!requestedHd)

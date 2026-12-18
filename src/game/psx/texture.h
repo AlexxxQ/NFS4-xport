@@ -44,13 +44,7 @@ public:
 
     static sint32 CarColor;
     static sint32 palNum;
-    static sint32 gNum4bitPal;
-    static sint32 gNum8bitPal;
     static pal8bit * palCopy;
-    static Draw::tPixMap ** gP4bitPmx;
-    static Draw::tPixMap ** gP8bitPmx;
-    static char ** gPalette4bit;
-    static char ** gPalette8bit;
 
     static void InitPaletteSharing(void);
     static void DeInitPaletteSharing(void);

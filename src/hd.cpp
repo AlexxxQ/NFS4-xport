@@ -1004,6 +1004,7 @@ struct HdWorldChunk
     VEC3F center;
     bool terrain;
     bool quadTopology;
+    bool authoredNormals;
     VID_VERTEX16 *sourceVertices;
     float radius;
     VEC3F boundsMin;
@@ -1194,7 +1195,7 @@ struct HdCarSurface
     bool valid;
     bool castsShadow;
     bool opaque;
-    bool hdBumperAlpha;
+    bool hdAtlasAlpha;
     uint8 coverage;
     uint64 coverageSignature;
     bool coverageValid;
@@ -1255,7 +1256,7 @@ uint32 hd_car_halo_reflections_enabled = 1;
 static VID_SHADER *carShader;
 static VID_TEXTURE *carTransforms;
 static VID_MATERIAL *carMaterial[2];
-static VID_MATERIAL *carBumperAlphaMaterials[2];
+static VID_MATERIAL *carAtlasAlphaMaterials[2];
 static VID_MATERIAL *carEffectMaterials[5][2];
 static VID_MATERIAL *carSemiMaterials[4][2];
 static VID_MATERIAL *carShadowMaterials[2];
@@ -1265,6 +1266,7 @@ static bool carShadowMapValid;
 static VID_TARGET *playerCube;
 static VID_SHADER *carCubeShader;
 static VID_MATERIAL *carCubeMaterials[2];
+static VID_MATERIAL *carCubeAtlasAlphaMaterials[2];
 static VID_MATERIAL *carCubeSemiMaterials[4][2];
 static VID_GEOMETRY *cubeSkyMeshes[6];
 static VID_GEOMETRY *cubeSkidMeshes[6];
@@ -1480,6 +1482,54 @@ uint32 hd_order_material_checks;
 uint32 hd_order_material_errors;
 static VID_TEXTURE *worldVram;
 static VID_TEXTURE *worldMaterials;
+static uint32 worldMaterialSlots;
+static uint32 worldMaterialRows;
+static uint32 worldTrackMetaBase;
+static uint32 worldTrackNormalBase;
+static const uint32 HD_TRACK_FLIP_DIAGONAL = 1u << 31;
+static const uint32 HD_TRACK_KEEP_SOURCE_UV = 1u << 30;
+static const uint32 HD_TRACK_TRIANGULATED = 1u << 29;
+static const uint32 HD_TRACK_FACE_FLAGS = HD_TRACK_FLIP_DIAGONAL | HD_TRACK_KEEP_SOURCE_UV | HD_TRACK_TRIANGULATED;
+
+struct HdTrackFileHeader
+{
+    char magic[8];
+    uint32 sourceSize, sourceCrc, geometrySize, width, height, materialCount, faceCount, payloadCrc;
+};
+
+struct HdTrackUv
+{
+    uint16 corners[8];
+};
+
+struct HdTrackFaceUv
+{
+    uint32 key, material;
+    HdTrackUv uv;
+};
+
+struct HdTrackWeld
+{
+    uint32 owner;
+    uint16 vertex, representative;
+};
+
+struct HdTrackNormals
+{
+    uint32 key, smooth;
+    sint16 corners[4][3];
+};
+
+static struct
+{
+    void *payload;
+    const HdTrackUv *materials;
+    const HdTrackFaceUv *faces;
+    const HdTrackNormals *normals;
+    uint32 materialCount, faceCount, normalCount;
+    VID_TEXTURE *texture;
+    bool metadataUploaded;
+} hdTrack;
 static VID_TEXTURE *worldPalettes;
 static VID_TEXTURE *nightTables;
 static VID_TEXTURE *nightShape;
@@ -1549,19 +1599,33 @@ static const char movingBillboardVertex[] = HD_WORLD_VERTEX_GLSL("layout(locatio
     "float hdWorldDepth(){return float(uint(aExtra.w)>>19)*0.25;}\n"
     "#define HD_WORLD_POSITION movingPosition()\n#define HD_WORLD_NORMAL movingNormal()\n#define HD_WORLD_LIGHT_POINT movingPoint()\n#define HD_WORLD_COLOR movingRgb()\n");
 
-static const char worldFragment[] = "uniform vec4 uDraw[26];in vec3 vAtmospherePosition;in vec2 vMipUV;flat in uvec4 vPmx;flat in uvec4 vMipPmx;flat in uvec2 vWindow;flat in ivec4 vRegion;flat in ivec4 vMipRegion;const uvec2 vWindowOrigin=uvec2(0u);\n" HD_BOUNDED_WINDOW_GLSL VID_PSX_SAMPLING_GLSL HD_VRAM_WORD_GLSL HD_PSX_COLOR_GLSL HD_PSX_PREMULTIPLIED_GLSL HD_FOG_BODY_GLSL HD_LIGHTING_FRAGMENT_GLSL HD_WORLD_CULL_GLSL
+static const char worldFragment[] = "uniform vec4 uDraw[32];in vec3 vAtmospherePosition;in vec2 vMipUV;flat in uvec4 vPmx;flat in uvec4 vMipPmx;flat in uvec2 vWindow;flat in ivec4 vRegion;flat in ivec4 vMipRegion;const uvec2 vWindowOrigin=uvec2(0u);\n" HD_BOUNDED_WINDOW_GLSL VID_PSX_SAMPLING_GLSL HD_VRAM_WORD_GLSL HD_PSX_COLOR_GLSL HD_PSX_PREMULTIPLIED_GLSL HD_FOG_BODY_GLSL HD_LIGHTING_FRAGMENT_GLSL HD_WORLD_CULL_GLSL
+                                    "uniform sampler2D uAux7;in vec2 vTrackUV;flat in uint vTrackHD;flat in vec4 vTrackBounds;vec4 trackColor;\n"
+                                    "uint hdTrackSample(bool semi){ivec2 size=textureSize(uAux7,0);vec2 inset=min(0.5/vec2(size),(vTrackBounds.zw-vTrackBounds.xy)*0.5);"
+                                    "vec2 uv=clamp(vTrackUV,vTrackBounds.xy+inset,vTrackBounds.zw-inset);"
+                                    "vec4 texel=texelFetch(uAux7,clamp(ivec2(uv*vec2(size)),ivec2(0),size-1),0);"
+                                    "trackColor=textureGrad(uAux7,uv,dFdx(vTrackUV),dFdy(vTrackUV));if(trackColor.a==0.0)trackColor=texel;"
+                                    "return texel.a<(semi?0.01:0.5)?0u:semi&&texel.a<0.999?32768u:1u;}\n"
                                     "float hdWorldMipLod(){float footprint=max(length(dFdx(vUV)),length(dFdy(vUV)));if(vRegion.z<=0||vRegion.w<=0||vMipRegion.z<=0||vMipRegion.w<=0)return 0.0;float scale=max(float(vRegion.z)/float(vMipRegion.z),float(vRegion.w)/float(vMipRegion.w));if(scale<1.5)return 0.0;return clamp(log2(max(footprint,1.0))/log2(scale),0.0,1.0);}\n"
-                                    "vec4 hdWorldTextureColor(float lod,uint stp,uint word){vec4 color=hdPsxColor(vUV,vPmx.y,vPmx.x,vRegion,stp,word);if(lod<=0.0)return color;ivec2 mipPixel=ivec2(floor(vMipUV-vec2(vMipRegion.xy)));uint mipWord=vidPsxDecode(vMipPmx.y,vMipPmx.x,hdWindowAddress(mipPixel,vMipRegion,0u));vec4 mip=hdPsxColor(vMipUV,vMipPmx.y,vMipPmx.x,vMipRegion,stp,mipWord);float coverage=mix(color.a,mip.a,lod);vec3 weighted=mix(color.rgb*color.a,mip.rgb*mip.a,lod);return vec4(coverage>0.0?weighted/coverage:vec3(0.0),coverage);}\n"
-                                    "bool hdPremultipliedAdd=false;vec3 hdWorldShade(vec3 color){vec3 light=(vPmx.w&1u)!=0u?vec3(1.0):vColor.rgb*(255.0/128.0);vec3 lit=clamp(color*light,0.0,1.0);return hdPremultipliedAdd?lit*(1.0-hdFogAmount()):hdFog(hdLighting(lit,color));}\n"
+                                    "vec4 hdWorldTextureColor(float lod,uint stp,uint word){if(vTrackHD!=0u){bool semi=(word&32768u)!=0u;return word==0u||(stp==1u&&semi)||(stp==2u&&!semi)?vec4(0.0):vec4(trackColor.rgb/max(trackColor.a,0.00001),1.0);}\n"
+                                    "vec4 color=hdPsxColor(vUV,vPmx.y,vPmx.x,vRegion,stp,word);if(lod<=0.0)return color;ivec2 mipPixel=ivec2(floor(vMipUV-vec2(vMipRegion.xy)));uint mipWord=vidPsxDecode(vMipPmx.y,vMipPmx.x,hdWindowAddress(mipPixel,vMipRegion,0u));vec4 mip=hdPsxColor(vMipUV,vMipPmx.y,vMipPmx.x,vMipRegion,stp,mipWord);float coverage=mix(color.a,mip.a,lod);vec3 weighted=mix(color.rgb*color.a,mip.rgb*mip.a,lod);return vec4(coverage>0.0?weighted/coverage:vec3(0.0),coverage);}\n"
+                                    "in vec3 vTrackNormal;flat in uint vTrackSmooth;float trackDiffuse=1.0;"
+                                    "bool hdPremultipliedAdd=false;vec3 hdWorldShade(vec3 color){vec3 light=(vPmx.w&1u)!=0u?vec3(1.0):vColor.rgb*(255.0/128.0)*trackDiffuse;vec3 lit=clamp(color*light,0.0,1.0);return hdPremultipliedAdd?lit*(1.0-hdFogAmount()):hdFog(hdLighting(lit,color));}\n"
                                     "bool hdSceneryPixel(float coverage){ivec2 p=ivec2(gl_FragCoord.xy)&3,q=p>>1;int rank=4*(2*((p.x^p.y)&1)+(p.y&1))+2*(q.x^q.y)+q.y;return float(rank)<coverage;}\n"
-                                    "void main(){float mipLod=hdWorldMipLod();bool additivePass=uParams[1].z>0.5&&((vPmx.y>>5)&3u)!=0u;if(!additivePass)hdLightingPrepare();if(hdWorldBackFace(vPmx.w))discard;\n"
+                                    "void main(){float mipLod=hdWorldMipLod();bool additivePass=uParams[1].z>0.5&&((vPmx.y>>5)&3u)!=0u;"
+                                    "if(vTrackSmooth!=0u&&dot(vTrackNormal,vTrackNormal)>0.0001){vec3 normal=normalize(vTrackNormal);"
+                                    "if(!additivePass)hdLightingPrepareNormal(normal,false);"
+                                    "vec3 face=normalize(cross(dFdx(vWorldPosition),dFdy(vWorldPosition)));"
+                                    "vec3 sun=uDraw[27].xyz;trackDiffuse=(0.7+0.3*abs(dot(normal,sun)))/(0.7+0.3*abs(dot(face,sun)));}"
+                                    "else if(!additivePass)hdLightingPrepare();if(hdWorldBackFace(vPmx.w))discard;\n"
                                     "if(uDraw[6].w<0.0&&!hdSceneryPixel(-uDraw[6].w))discard;\n"
                                     "bool semi=(vPmx.w&2u)!=0u;uint stp=uint(uParams[0].x);\n"
                                     "if(uParams[0].z<0.5){if(semi&&stp==0u)discard;}\n"
                                     "else if(uParams[0].z<1.5){stp=semi?1u:0u;}\n"
                                     "else{if(!semi||(uParams[1].z<0.5&&((vPmx.y>>5)&3u)!=uint(uParams[0].w)))discard;stp=2u;}\n"
                                     "ivec2 pixel=ivec2(uvec2(ivec2(floor(vUV)))&(~vWindow)&uvec2(255u));\n"
-                                    "uint word=vidPsxDecode(vPmx.y,vPmx.x,pixel);hdPremultipliedAdd=(uParams[1].z>0.5||uParams[1].w>0.5)&&((vPmx.y>>5)&3u)!=0u&&(word&32768u)!=0u;"
+                                    "uint word=vTrackHD!=0u?hdTrackSample(semi):vidPsxDecode(vPmx.y,vPmx.x,pixel);"
+                                    "hdPremultipliedAdd=(uParams[1].z>0.5||uParams[1].w>0.5)&&((vPmx.y>>5)&3u)!=0u&&(word&32768u)!=0u;"
                                     "if(uParams[1].w>0.5){bool blend=(word&32768u)!=0u;vec4 color=hdWorldTextureColor(mipLod,blend?2u:1u,word);"
                                     "if(color.a==0.0)discard;outColor=hdPsxPremultiplied(hdWorldShade(color.rgb),(vPmx.y>>5)&3u,blend);return;}"
                                     "vec4 color=hdWorldTextureColor(mipLod,stp,word);\n"
@@ -1618,6 +1682,25 @@ static void hd_car_decode_png(const uint8 *bytes, sint32 size, HdCarAtlasPage &p
                 pixels = (uint8 *)malloc(length);
                 if (pixels != 0 && SUCCEEDED(converter->CopyPixels(0, stride, length, pixels)))
                 {
+                    // Weight RGB before linear sampling so hidden colors cannot bleed
+                    // from transparent texels into a visible edge.
+                    const UINT tileSize = width / 32;
+                    for (UINT y = 0; y < height; ++y)
+                    {
+                        uint8 *pixel = pixels + y * stride;
+                        uint32 alphaTiles = 0;
+                        for (UINT x = 0; x < width; ++x, pixel += 4)
+                        {
+                            const uint32 alpha = pixel[3];
+                            if (alpha == 255)
+                                continue;
+                            alphaTiles |= 1u << (x / tileSize);
+                            for (sint32 channel = 0; channel < 3; ++channel)
+                                pixel[channel] = (uint8)((pixel[channel] * alpha + 127) / 255);
+                        }
+                        page.alphaTiles[y / tileSize] |= alphaTiles;
+                        page.hasAlpha = page.hasAlpha || alphaTiles != 0;
+                    }
                     page.pixels = pixels;
                     page.size = (uint16)width;
                 }
@@ -1634,6 +1717,31 @@ static void hd_car_decode_png(const uint8 *bytes, sint32 size, HdCarAtlasPage &p
     if (uninitialize) CoUninitialize();
 }
 #endif
+
+bool hd_car_atlas_has_alpha(const HdCarAtlasPage &page, const float uv[3][2])
+{
+    if (!page.hasAlpha)
+        return false;
+    sint32 first[2] = {31, 31}, last[2] = {0, 0};
+    // UVs use the 256-unit atlas space. Include the neighbors of a linear sample.
+    const float padding = 256.0f / page.size;
+    for (sint32 corner = 0; corner < 3; ++corner)
+        for (sint32 axis = 0; axis < 2; ++axis)
+        {
+            const float p = uv[corner][axis];
+            if (!(p >= 0.0f && p <= 256.0f))
+                return true;
+            const sint32 low = p <= padding ? 0 : (sint32)((p - padding) / 8.0f);
+            const sint32 high = p >= 256.0f - padding ? 31 : (sint32)((p + padding) / 8.0f);
+            if (low < first[axis]) first[axis] = low;
+            if (high > last[axis]) last[axis] = high;
+        }
+    const uint32 columns = (0xffffffffu << first[0]) & (0xffffffffu >> (31 - last[0]));
+    for (sint32 row = first[1]; row <= last[1]; ++row)
+        if ((page.alphaTiles[row] & columns) != 0)
+            return true;
+    return false;
+}
 
 static void hd_car_load_embedded_png(sint32 type, sint32 country, sint32 variant)
 {
@@ -2132,8 +2240,154 @@ static void hd_scene_release(void)
     memset(&sceneFrame, 0, sizeof(sceneFrame));
 }
 
+static void hd_track_clear(void)
+{
+    vid_tex_free(hdTrack.texture);
+    free(hdTrack.payload);
+    memset(&hdTrack, 0, sizeof(hdTrack));
+}
+
+static uint32 hd_track_crc(const void *data, size_t size)
+{
+    uint32 table[256];
+    for (uint32 i = 0; i < 256; ++i)
+    {
+        uint32 word = i;
+        for (sint32 bit = 0; bit < 8; ++bit)
+            word = (word >> 1) ^ ((word & 1) != 0 ? 0xedb88320u : 0u);
+        table[i] = word;
+    }
+    uint32 crc = ~0u;
+    const uint8 *bytes = (const uint8 *)data;
+    for (size_t i = 0; i < size; ++i)
+        crc = (crc >> 8) ^ table[(crc ^ bytes[i]) & 255];
+    return ~crc;
+}
+
+void hd_track_load(const char *name, void *grp, uint32 size)
+{
+    hd_track_clear();
+    const char *extension = strrchr(name, '.');
+    char path[128];
+    if (extension == 0 || (size_t)(extension - name) > sizeof(path) - sizeof(".TRH"))
+        return;
+    const size_t stemLength = extension - name;
+    memcpy(path, name, stemLength);
+    memcpy(path + stemLength, ".TRH", sizeof(".TRH"));
+    FILE *stream = 0;
+    if (!openfile(path, 1, &stream))
+        return;
+
+    HdTrackFileHeader header = {};
+    bool valid = xport_fread(&header, 1, sizeof(header), stream) == sizeof(header) &&
+        (memcmp(header.magic, "NFS4TRH1", 8) == 0 || memcmp(header.magic, "NFS4TRH2", 8) == 0) && header.sourceSize == size &&
+        (header.geometrySize == 0 || (header.geometrySize == size && size % 4 == 0)) &&
+        ((header.width == 0 && header.height == 0) ||
+         (header.width == 4096 && header.height == 768) || (header.width == 8192 && header.height == 1536)) &&
+        header.materialCount != 0 && header.materialCount <= INT16_MAX + 1u &&
+        header.faceCount <= 65536 - header.materialCount;
+    if (valid)
+        valid = hd_track_crc(grp, size) == header.sourceCrc;
+    if (!valid)
+    {
+        fclose(stream);
+        return;
+    }
+    const size_t materialBytes = header.materialCount * sizeof(HdTrackUv);
+    const size_t faceBytes = header.faceCount * sizeof(HdTrackFaceUv);
+    const size_t pixelBytes = (size_t)header.width * header.height * 4;
+    const size_t baseBytes = header.geometrySize + materialBytes + faceBytes + pixelBytes;
+    const bool extended = header.magic[7] == '2';
+    const size_t extensionLimit = 8 + 1048576 * sizeof(HdTrackWeld) + header.faceCount * sizeof(HdTrackNormals);
+    long length = fseek(stream, 0, SEEK_END) == 0 ? ftell(stream) : -1;
+    if (length < (long)sizeof(header) || fseek(stream, sizeof(header), SEEK_SET) != 0)
+    {
+        fclose(stream);
+        return;
+    }
+    const size_t payloadBytes = (size_t)length - sizeof(header);
+    if ((!extended && payloadBytes != baseBytes) ||
+        (extended && (payloadBytes < baseBytes + 8 || payloadBytes - baseBytes > extensionLimit)))
+    {
+        fclose(stream);
+        return;
+    }
+    uint8 *payload = (uint8 *)malloc(payloadBytes);
+    valid = payload != 0 && xport_fread(payload, 1, payloadBytes, stream) == payloadBytes &&
+        hd_track_crc(payload, payloadBytes) == header.payloadCrc;
+    fclose(stream);
+    if (!valid)
+    {
+        free(payload);
+        return;
+    }
+    const HdTrackFaceUv *faces = (const HdTrackFaceUv *)(payload + header.geometrySize + materialBytes);
+    for (uint32 i = 0; i < header.faceCount; ++i)
+        if ((faces[i].material & ~HD_TRACK_FACE_FLAGS) >= header.materialCount || (i != 0 && faces[i].key <= faces[i - 1].key))
+        {
+            free(payload);
+            return;
+        }
+    const HdTrackNormals *normals = 0;
+    uint32 normalCount = 0;
+    if (extended)
+    {
+        uint32 counts[2];
+        memcpy(counts, payload + baseBytes, sizeof(counts));
+        if (counts[0] > 1048576 || counts[1] > header.faceCount ||
+            payloadBytes - baseBytes != sizeof(counts) + counts[0] * sizeof(HdTrackWeld) + counts[1] * sizeof(HdTrackNormals))
+        {
+            free(payload);
+            return;
+        }
+        // The serialized GRP already contains the welded positions. Blender
+        // uses the vertex aliases to reconstruct the shared topology.
+        normals = (const HdTrackNormals *)(payload + baseBytes + sizeof(counts) + counts[0] * sizeof(HdTrackWeld));
+        normalCount = counts[1];
+        uint32 face = 0;
+        for (uint32 i = 0; i < normalCount; ++i)
+        {
+            while (face < header.faceCount && faces[face].key < normals[i].key)
+                ++face;
+            if (face == header.faceCount || faces[face].key != normals[i].key || normals[i].smooth > 1 ||
+                (i != 0 && normals[i].key <= normals[i - 1].key))
+            {
+                free(payload);
+                return;
+            }
+        }
+    }
+    if (header.geometrySize != 0)
+        memcpy(grp, payload, header.geometrySize);
+    if (pixelBytes != 0)
+    {
+        hdTrack.texture = vid_tex_create(header.width, header.height);
+        if (hdTrack.texture != 0)
+        {
+            memcpy(vid_tex_data(hdTrack.texture), payload + header.geometrySize + materialBytes + faceBytes, pixelBytes);
+            vid_tex_set_mip_levels(hdTrack.texture, 4);
+            vid_tex_commit(hdTrack.texture);
+            vid_tex_static(hdTrack.texture);
+        }
+    }
+    // Keep only face attributes on the CPU once the atlas has been handed to VID.
+    memmove(payload, payload + header.geometrySize, materialBytes + faceBytes);
+    const size_t normalBytes = normalCount * sizeof(HdTrackNormals);
+    if (normalBytes != 0)
+        memmove(payload + materialBytes + faceBytes, normals, normalBytes);
+    void *uv = realloc(payload, materialBytes + faceBytes + normalBytes);
+    hdTrack.payload = uv != 0 ? uv : payload;
+    hdTrack.materials = (const HdTrackUv *)hdTrack.payload;
+    hdTrack.faces = (const HdTrackFaceUv *)((const uint8 *)hdTrack.payload + materialBytes);
+    hdTrack.normals = (const HdTrackNormals *)((const uint8 *)hdTrack.payload + materialBytes + faceBytes);
+    hdTrack.materialCount = header.materialCount;
+    hdTrack.faceCount = header.faceCount;
+    hdTrack.normalCount = normalCount;
+}
+
 void hd_release_level(void)
 {
+    hd_track_clear();
     hd_lighting_frame();
     cubeReady = false;
     cubeOwner = 0;
@@ -2340,6 +2594,8 @@ static void hd_free(void)
     {
         vid_mat_free(carCubeMaterials[orientation]);
         carCubeMaterials[orientation] = 0;
+        vid_mat_free(carCubeAtlasAlphaMaterials[orientation]);
+        carCubeAtlasAlphaMaterials[orientation] = 0;
         for (sint32 blend = 0; blend < 4; ++blend)
         {
             vid_mat_free(carCubeSemiMaterials[blend][orientation]);
@@ -2398,8 +2654,8 @@ static void hd_free(void)
         }
         vid_mat_free(carMaterial[orientation]);
         carMaterial[orientation] = 0;
-        vid_mat_free(carBumperAlphaMaterials[orientation]);
-        carBumperAlphaMaterials[orientation] = 0;
+        vid_mat_free(carAtlasAlphaMaterials[orientation]);
+        carAtlasAlphaMaterials[orientation] = 0;
         vid_mat_free(carShadowMaterials[orientation]);
         carShadowMaterials[orientation] = 0;
     }
@@ -2501,6 +2757,7 @@ static void hd_free(void)
     worldShader = 0;
     worldVram = 0;
     worldMaterials = 0;
+    worldMaterialRows = 0;
     worldPalettes = 0;
     worldVramValid = false;
     cleanupRegistered = false;
@@ -2956,6 +3213,92 @@ void hd_capture_objects(void)
     worldObjectSnapshotValid = true;
 }
 
+static void hd_track_bind(VID_MATERIAL *material)
+{
+    if (material == 0 || (vid_mat_read(material)->aux[0] == worldMaterials && vid_mat_read(material)->aux[7] == hdTrack.texture))
+        return;
+    VID_MATERIAL_DATA *data = vid_mat_data(material);
+    data->aux[0] = worldMaterials;
+    data->aux[7] = hdTrack.texture;
+    data->aux_filter[7] = VID_FILTER_TRILINEAR;
+    vid_mat_commit(material);
+}
+
+static void hd_track_upload_uvs(void)
+{
+    if ((hdTrack.texture == 0 && hdTrack.normalCount == 0) || hdTrack.metadataUploaded)
+        return;
+    uint16 *pixels = (uint16 *)vid_tex_data(worldMaterials);
+    uint16 *data = pixels + worldTrackMetaBase * 4;
+    const uint32 texels = (worldMaterialSlots + hdTrack.faceCount) * 3;
+    memset(data, 0, texels * 4 * sizeof(uint16));
+    const HdTrackUv empty = {};
+    for (uint32 i = 0; i < hdTrack.materialCount; ++i)
+        if (memcmp(hdTrack.materials + i, &empty, sizeof(empty)) != 0)
+        {
+            uint16 *entry = data + i * 12;
+            memcpy(entry, hdTrack.materials + i, sizeof(HdTrackUv));
+            entry[8] = (uint16)i;
+            entry[9] = 1;
+        }
+    uint32 normal = 0, normalEnd = 0;
+    for (uint32 i = 0; i < hdTrack.faceCount; ++i)
+    {
+        const HdTrackFaceUv &face = hdTrack.faces[i];
+        uint16 *entry = data + (worldMaterialSlots + i) * 12;
+        entry[8] = (uint16)(face.material & ~HD_TRACK_FACE_FLAGS);
+        if (hdTrack.texture != 0 && (face.material & HD_TRACK_KEEP_SOURCE_UV) == 0)
+        {
+            memcpy(entry, &face.uv, sizeof(face.uv));
+            entry[9] = 1;
+        }
+        if (normal < hdTrack.normalCount && hdTrack.normals[normal].key == face.key)
+        {
+            entry[9] |= 2;
+            uint16 *target = pixels + (worldTrackNormalBase + i * 4) * 4;
+            for (sint32 corner = 0; corner < 4; ++corner)
+                for (sint32 axis = 0; axis < 3; ++axis)
+                    target[corner * 4 + axis] = (uint16)(32768 + hdTrack.normals[normal].corners[corner][axis]);
+            ++normal;
+            normalEnd = (i + 1) * 4;
+        }
+    }
+    vid_tex_commit_rows(worldMaterials, worldTrackMetaBase / 256, (texels + 255) / 256);
+    if (normalEnd != 0)
+        vid_tex_commit_rows(worldMaterials, worldTrackNormalBase / 256, (normalEnd + 255) / 256);
+    hdTrack.metadataUploaded = true;
+}
+
+static bool hd_world_material_storage(void)
+{
+    uint32 slots = Track::GetMaterialCount();
+    if (slots < hdTrack.materialCount)
+        slots = hdTrack.materialCount;
+    if (slots == 0)
+        slots = 1;
+    const bool attributes = hdTrack.texture != 0 || hdTrack.normalCount != 0;
+    if (attributes && hdTrack.faceCount > 65536 - slots)
+        return false;
+    const uint32 materialRows = (slots * 6 + 255) / 256;
+    const uint32 attributeRows = attributes ? ((slots + hdTrack.faceCount) * 3 + 255) / 256 : 0;
+    const uint32 normalRows = hdTrack.normalCount != 0 ? (hdTrack.faceCount * 4 + 255) / 256 : 0;
+    const uint32 rows = materialRows + attributeRows + normalRows;
+    if (worldMaterials == 0 || rows != worldMaterialRows)
+    {
+        VID_TEXTURE *texture = vid_tex_create_fmt(256, rows, VID_RGBA16UI);
+        if (texture == 0)
+            return false;
+        vid_tex_free(worldMaterials);
+        worldMaterials = texture;
+        worldMaterialRows = rows;
+        hdTrack.metadataUploaded = false;
+    }
+    worldMaterialSlots = slots;
+    worldTrackMetaBase = materialRows * 256;
+    worldTrackNormalBase = (materialRows + attributeRows) * 256;
+    return true;
+}
+
 static bool hd_world_resources(void)
 {
     if (!hd_lighting_resources())
@@ -2967,8 +3310,8 @@ static bool hd_world_resources(void)
         return false;
     if (worldVram == 0)
         worldVram = vid_tex_create_fmt(1024, 512, VID_RGBA5551);
-    if (worldMaterials == 0)
-        worldMaterials = vid_tex_create_fmt(256, 24, VID_RGBA16UI);
+    if (!hd_world_material_storage())
+        return false;
     if (worldPalettes == 0)
         worldPalettes = vid_tex_create_fmt(16, 256, VID_RGBA16UI);
     if (nightTables == 0)
@@ -3076,6 +3419,22 @@ static bool hd_world_resources(void)
             vid_mat_data(staticWorldMaterials[orientation])->shader = worldBatchShader;
             vid_mat_commit(staticWorldMaterials[orientation]);
         }
+    hd_track_bind(worldMaterial);
+    hd_track_bind(worldBatchMaterial);
+    for (sint32 pass = 0; pass < 5; ++pass)
+    {
+        hd_track_bind(worldTwoSidedMaterials[pass]);
+        if (pass != 0)
+            hd_track_bind(worldSemiMaterials[pass - 1]);
+        for (sint32 side = 0; side < 2; ++side)
+            hd_track_bind(pass == 0 ? worldObjectMaterials[side] : worldObjectSemiMaterials[side][pass - 1]);
+    }
+    for (sint32 side = 0; side < 2; ++side)
+    {
+        hd_track_bind(staticWorldMaterials[side]);
+        hd_track_bind(billboardMaterials[side]);
+    }
+    hd_track_upload_uvs();
     return true;
 }
 
@@ -3083,8 +3442,8 @@ static bool hd_world_textures(void)
 {
     hd_world_filter_regions = 0;
     sint32 count = Track::GetMaterialCount();
-    sint32 capacity = Track::GetArtCapacity();
-    if (count <= 0 || count > 1024 || Track::materials == 0 || gInitialArt.pPmx == 0)
+    sint32 capacity = Track::GetPixmapCount();
+    if (count <= 0 || Track::materials == 0 || gInitialArt.pPmx == 0)
         return false;
     const HdNightSource *night = &nightStates[0].source;
     uint16 *lighting = (uint16 *)vid_tex_data(nightTables);
@@ -3114,7 +3473,7 @@ static bool hd_world_textures(void)
         {
             sint32 index = material->pmxIndex;
             if (mip != 0 && (material->flag & 8) != 0)
-                index += (uint8)material->mipmap_offset;
+                index += material->mipmapOffset;
             if (index < 0 || index >= capacity)
                 return false;
             const Draw::tPixMap *pmx = gInitialArt.pPmx + index;
@@ -3140,7 +3499,7 @@ static bool hd_world_textures(void)
         worldSemiSignature = semiSignature;
         ++worldSemiRevision;
     }
-    vid_tex_commit(worldMaterials);
+    vid_tex_commit_rows(worldMaterials, 0, ((uint32)count * 6 + 255) / 256);
     uint16 *palettes = (uint16 *)vid_tex_data(worldPalettes);
     for (sint32 i = 0; i < 256 * 16; ++i)
     {
@@ -3219,19 +3578,27 @@ static void hd_face_record(HdWorldChunk *mesh, VID_VERTEX16 *vertices, uint32 in
     }
     if (sourceCulling)
     {
-        float edge[2][3];
-        for (sint32 axis = 0; axis < 3; ++axis)
+        const uint8 triangles[2][3] = {{0, 1, 2}, {2, 1, 3}};
+        VEC3F normals[2];
+        for (sint32 triangle = 0; triangle < 2; ++triangle)
         {
-            edge[0][axis] = (float)(face->points[1][axis] - face->points[0][axis]);
-            edge[1][axis] = (float)(face->points[2][axis] - face->points[0][axis]);
+            const uint8 *corners = triangles[triangle];
+            float edge[2][3];
+            for (sint32 axis = 0; axis < 3; ++axis)
+            {
+                edge[0][axis] = (float)(face->points[corners[1]][axis] - face->points[corners[0]][axis]);
+                edge[1][axis] = (float)(face->points[corners[2]][axis] - face->points[corners[0]][axis]);
+            }
+            normals[triangle].x = edge[0][1] * edge[1][2] - edge[0][2] * edge[1][1];
+            normals[triangle].y = edge[0][2] * edge[1][0] - edge[0][0] * edge[1][2];
+            normals[triangle].z = edge[0][0] * edge[1][1] - edge[0][1] * edge[1][0];
         }
-        VEC3F normal;
-        normal.x = edge[0][1] * edge[1][2] - edge[0][2] * edge[1][1];
-        normal.y = edge[0][2] * edge[1][0] - edge[0][0] * edge[1][2];
-        normal.z = edge[0][0] * edge[1][1] - edge[0][1] * edge[1][0];
+        // The flat facing varying comes from the last vertex of each
+        // triangle: corner 2 for the first half, corner 3 for the second.
         for (sint32 corner = 0; corner < 4; ++corner)
         {
             VID_VERTEX16 *vertex = vertices + index * 4 + corner;
+            const VEC3F &normal = normals[corner == 3 ? 1 : 0];
             memcpy(vertex->extra, &normal, sizeof(normal));
             vertex->tex[3] |= 32768;
         }
@@ -3285,6 +3652,44 @@ static bool hd_world_quad(const Chunk *chunk, const Trk::Quad *quad, VID_VERTEX1
 {
     const CCOORD16 *source = chunk->vertexBuf != 0 ? (const CCOORD16 *)(chunk->vertexBuf + 1) : 0;
     return hd_source_quad(source, chunk->renderVertexCount, quad, vertices, indices, face);
+}
+
+static void hd_track_face_record(HdWorldChunk *mesh, VID_VERTEX16 *vertices, uint32 index, sint16 offset, uint32 key, bool sourceCulling = false)
+{
+    uint32 first = 0, last = hdTrack.faceCount;
+    while (first < last)
+    {
+        const uint32 middle = first + (last - first) / 2;
+        if (hdTrack.faces[middle].key < key)
+            first = middle + 1;
+        else
+            last = middle;
+    }
+    VID_VERTEX16 *quad = vertices + index * 4;
+    const HdTrackFaceUv *face = first < hdTrack.faceCount && hdTrack.faces[first].key == key &&
+        (hdTrack.faces[first].material & ~HD_TRACK_FACE_FLAGS) == quad[0].tex[0] ? hdTrack.faces + first : 0;
+    if (face != 0 && (face->material & HD_TRACK_FLIP_DIAGONAL) != 0)
+    {
+        // Rotate the vertex slots so all the existing quad index paths use
+        // the other diagonal. The UV corner index travels with the vertex.
+        const VID_VERTEX16 rotated[4] = {quad[1], quad[3], quad[0], quad[2]};
+        memcpy(quad, rotated, sizeof(rotated));
+    }
+    hd_face_record(mesh, vertices, index, offset, sourceCulling);
+    uint32 n = 0, end = hdTrack.normalCount;
+    while (n < end)
+    {
+        const uint32 middle = n + (end - n) / 2;
+        if (hdTrack.normals[middle].key < key)
+            n = middle + 1;
+        else
+            end = middle;
+    }
+    const bool authored = n < hdTrack.normalCount && hdTrack.normals[n].key == key;
+    mesh->authoredNormals |= authored;
+    if (face != 0 && (authored || (hdTrack.texture != 0 && (face->material & HD_TRACK_KEEP_SOURCE_UV) == 0)))
+        for (sint32 corner = 0; corner < 4; ++corner)
+            quad[corner].tex[0] = (uint16)(worldMaterialSlots + first);
 }
 
 static bool hd_object_faces_overlap(const HdWorldFace *a, const HdWorldFace *b)
@@ -3366,7 +3771,7 @@ static bool hd_object_face_layers(HdWorldChunk *mesh, VID_VERTEX16 *vertices, co
     return true;
 }
 
-static bool hd_definition_build(HdWorldChunk *mesh, const Trk::ObjectDef *definition)
+static bool hd_definition_build(HdWorldChunk *mesh, const Trk::ObjectDef *definition, uint32 index)
 {
     uint32 faces = definition->quadCount;
     if (faces == 0)
@@ -3383,13 +3788,17 @@ static bool hd_definition_build(HdWorldChunk *mesh, const Trk::ObjectDef *defini
     uint32 *indices = vid_index_data(mesh->indices);
     uint32 used = 0;
     for (uint32 i = 0; i < faces; ++i)
+    {
+        if (quads[i].material < 0)
+            continue;
         if (hd_source_quad(source, definition->vertexCount, quads + i, vertices, indices, used))
         {
-            hd_face_record(mesh, vertices, used, 0);
+            hd_track_face_record(mesh, vertices, used, 0, ((0x8000u | index) << 16) | i);
             ++used;
         }
         else
             ++hd_world_invalid_count;
+    }
     if (!hd_object_face_layers(mesh, vertices, indices, used))
         return false;
     mesh->count = used * 6;
@@ -3451,21 +3860,23 @@ static bool hd_world_build(void)
         }
         VID_VERTEX16 *vertices = vid_mesh_data_16(world->mesh);
         uint32 *indices = vid_index_data(world->indices);
-        uint32 used = 0;
+        uint32 used = 0, ordinal = 0;
         cursor = strip;
         for (sint32 j = 0; j < strips; ++j)
         {
-            for (sint32 k = 0; k < (uint8)cursor->quadCount; ++k)
+            for (sint32 k = 0; k < (uint8)cursor->quadCount; ++k, ++ordinal)
             {
                 Trk::Quad quad;
                 memcpy(&quad.material, (const uint8 *)(cursor + 1) + k * 2, sizeof(quad.material));
+                if (quad.material < 0)
+                    continue;
                 quad.aPoints[0] = (uint8)(cursor->topVert + k + 1);
                 quad.aPoints[1] = (uint8)(cursor->topVert + k);
                 quad.aPoints[2] = (uint8)(cursor->botVert + k);
                 quad.aPoints[3] = (uint8)(cursor->botVert + k + 1);
                 if (hd_world_quad(chunk, &quad, vertices, indices, used))
                 {
-                    hd_face_record(world, vertices, used, 125);
+                    hd_track_face_record(world, vertices, used, 125, ((uint32)i << 16) | ordinal);
                     ++used;
                 }
                 else
@@ -3473,24 +3884,30 @@ static bool hd_world_build(void)
             }
             cursor = (const Trk::NewStrip *)((const uint8 *)cursor + (uint8)cursor->size);
         }
-        for (uint32 j = 0; j < chunk->quadCounts[5]; ++j)
+        for (uint32 j = 0; j < chunk->quadCounts[5]; ++j, ++ordinal)
+        {
+            if (chunk->renderQuads[3][j].material < 0)
+                continue;
             if (hd_world_quad(chunk, chunk->renderQuads[3] + j, vertices, indices, used))
             {
-                hd_face_record(world, vertices, used, 30);
+                hd_track_face_record(world, vertices, used, 30, ((uint32)i << 16) | ordinal);
                 ++used;
             }
             else
                 ++hd_world_invalid_count;
+        }
         world->surfaceCount = used;
         const Group *objectGroups[2] = {chunk->objQuadBuf, chunk->objQuadInstanceBuf};
         const CCOORD16 *objectVertices = chunk->objVertexBuf != 0 ? (const CCOORD16 *)(chunk->objVertexBuf + 1) : 0;
         for (sint32 group = 0; group < 2; ++group)
-            for (uint32 j = 0; j < chunk->quadCounts[2 + group]; ++j)
+            for (uint32 j = 0; j < chunk->quadCounts[2 + group]; ++j, ++ordinal)
             {
                 const Trk::Quad *quad = objectGroups[group] != 0 ? (const Trk::Quad *)(objectGroups[group] + 1) + j : 0;
+                if (quad != 0 && quad->material < 0)
+                    continue;
                 if (quad != 0 && hd_source_quad(objectVertices, chunk->renderObjectVertexCount, quad, vertices, indices, used))
                 {
-                    hd_face_record(world, vertices, used, group == 0 ? 125 : 50, true);
+                    hd_track_face_record(world, vertices, used, group == 0 ? 125 : 50, ((uint32)i << 16) | ordinal, true);
                     ++used;
                 }
                 else
@@ -3514,7 +3931,7 @@ static bool hd_world_build(void)
         for (sint32 i = 0; i < worldDefinitionCount; ++i)
         {
             HdWorldChunk &definition = worldDefinitions[i];
-            if (!hd_definition_build(&definition, Track::gObjDefs[i]))
+            if (!hd_definition_build(&definition, Track::gObjDefs[i], i))
             {
                 hd_release_level();
                 return false;
@@ -3920,7 +4337,9 @@ static void hd_world_submit(const HdWorldChunk *mesh, const MATRIXF *model, cons
     uniforms[29][3] = 2.0f / 256;
     uniforms[30][0] = 1;
     uniforms[30][1] = 65535;
+    uniforms[30][2] = (float)worldMaterialSlots;
     uniforms[30][3] = (float)mesh->carVariant;
+    uniforms[28][3] = (float)worldTrackNormalBase;
     uniforms[31][0] = 1;
     uniforms[31][1] = 0.25f;
     uniforms[31][2] = 0.03f;
@@ -3964,7 +4383,7 @@ static void hd_world_submit(const HdWorldChunk *mesh, const MATRIXF *model, cons
     }
     uniforms[4][0] = view->fogStart;
     uniforms[4][1] = view->fogScale;
-    uniforms[4][2] = view->fogEnabled ? 1.0f : 0.0f;
+    uniforms[4][2] = hdTrack.texture != 0 && (lightingMaterial == 0 || lightingMaterial->aux[7] == hdTrack.texture) ? 1.0f : 0.0f;
     uniforms[4][3] = lightingMaterial != 0 && lightingMaterial->shader == movingBillboardShader ? movingBillboardPhase : (float)materialRow;
     uniforms[14][3] = mipScale;
     if (light >= 0 && light < Chunk::numLight)
@@ -4144,7 +4563,7 @@ static bool hd_world_geometry(const HdWorldChunk *mesh, const MATRIXF *model, co
             if (face->material >= Track::GetMaterialCount())
                 return false;
             sint32 pmx = Track::materials[face->material].pmxIndex;
-            if (pmx < 0 || pmx >= Track::GetArtCapacity())
+            if (pmx < 0 || pmx >= Track::GetPixmapCount())
                 return false;
             if ((gInitialArt.pPmx[pmx].flag & 2) != 0)
                 cache->semiFaces[cache->semiCount++] = index;
@@ -4159,7 +4578,7 @@ static bool hd_world_geometry(const HdWorldChunk *mesh, const MATRIXF *model, co
             return false;
         const Track::tMaterial *material = Track::materials + face->material;
         sint32 pmxIndex = material->pmxIndex;
-        if (pmxIndex < 0 || pmxIndex >= Track::GetArtCapacity())
+        if (pmxIndex < 0 || pmxIndex >= Track::GetPixmapCount())
             return false;
         if ((gInitialArt.pPmx[pmxIndex].flag & 2) == 0)
             continue;
@@ -4257,16 +4676,17 @@ static void hd_world_semi_view(const MATRIXF *camera, const HdViewPose *view, VI
 static uint32 hd_world_group(const HdViewPose *view, sint32 chunk)
 {
     sint32 source = view->world.chunk;
-    if (source >= 0 && source < worldChunkCount && Track::gInViewCount != 0 && Track::gInViewList != 0 && Track::gInViewCount[source] <= 36)
+    if (source >= 0 && source < worldChunkCount && Track::gInViewCount != 0 && Track::gInViewList != 0 && Track::gInViewCount[source] <= Track::MaxVisibleChunks)
         for (uint32 index = 0; index < Track::gInViewCount[source]; ++index)
-            if ((((const sint16 *)Track::gInViewList)[source * 32 + index] & 1023) == chunk)
+            if ((Track::gInViewList[source][index] & 1023) == chunk)
                 return index;
-    return 36 + chunk;
+    return Track::MaxVisibleChunks + chunk;
 }
 
 static const char carVertex[] = "layout(location=0) in vec4 aPos; layout(location=1) in vec2 aUV; layout(location=2) in vec4 aColor;\n"
                                 "layout(location=3) in vec4 aN; layout(location=4) in vec4 aExtra; layout(location=5) in uvec4 aTex; uniform vec4 uDraw[32]; uniform vec4 uParams[2];uniform highp sampler2D uAux3;uniform highp usampler2D uAux0;\n" HD_LIGHTING_VERTEX_GLSL HD_CAR_VERTEX_OUTPUT_GLSL "out vec2 vUV; out vec2 vHDUV; flat out uint vCarUV16; out vec4 vColor; out float vDepth; out vec2 vFog;out vec3 vAtmospherePosition; flat out uvec4 vCarTex; flat out uvec2 vCarWindow;flat out ivec4 vRegion;\n"
                                 "uvec4 meta(uint id){return texelFetch(uAux0,ivec2(int(id),int(uDraw[4].w)),0); }\n"
+                                HD_CAR_BODY_UV_GLSL
                                 "void main(){vec4 p=vec4(aPos.xyz,1.0);vec3 localNormal=aExtra.xyz;p.xyz+=localNormal*(aN.w*(1.0/256.0)*inversesqrt(max(dot(localNormal,localNormal),0.00000001)));bool batch=uParams[1].x>0.5&&uDraw[6].x<2.5;"
                                 "uint partTransform=aTex.w&32767u;"
                                 "if(batch){int row=(int(uDraw[4].w)*4+int(uDraw[30].w))*59+int(partTransform);int column=(row&3)*3;row>>=2;vec4 x=texelFetch(uAux3,ivec2(column,row),0),y=texelFetch(uAux3,ivec2(column+1,row),0),z=texelFetch(uAux3,ivec2(column+2,row),0);"
@@ -4286,12 +4706,13 @@ static const char carVertex[] = "layout(location=0) in vec4 aPos; layout(locatio
                                 "bool signalUV=(aTex.w&32768u)!=0u&&mode==8u&&aTex.x==28u&&(index==28u||index==34u)&&meta(135u).x==6u&&meta(135u).z!=88u;"
                                 "bool frontLightUV=(aTex.w&32768u)!=0u&&partTransform==22u&&index==38u&&mode==8u&&(aTex.y&1u)==0u;"
                                 "bool wheelShadowUV=(aTex.w&32768u)!=0u&&(partTransform==5u||partTransform==57u||partTransform==58u)&&index==32u&&mode==8u&&(aTex.y&1u)!=0u;"
-                                "vCarUV16=uv16||signalUV||frontLightUV||wheelShadowUV||(housingUV&&index==29u)?1u:0u;vec2 hdOffset=offset;if(signalUV&&hdOffset.y>=128.0)hdOffset.y-=256.0;"
+                                "bool hdGlass=(aTex.z&256u)!=0u&&which==0u;bool hdArch=(aTex.z&512u)!=0u&&which==0u;"
+                                "vCarUV16=uv16||signalUV||frontLightUV||wheelShadowUV||hdCarBodyUV(aTex,which)||((hdGlass||hdArch)&&(aTex.w&32768u)!=0u)||(housingUV&&index==29u)?1u:0u;vec2 hdOffset=offset;if(signalUV&&hdOffset.y>=128.0)hdOffset.y-=256.0;"
                                 "vHDUV=(vCarUV16!=0u)?(aUV+hdOffset)/256.0:vec2(0.0);"
                                 "vUV=uv16?mod(aUV*(255.0/256.0)+offset,256.0)+vec2(0.5):vec2(uvec2(((aTex.w&32768u)!=0u?round(aUV*(255.0/256.0)):aUV)+offset)&uvec2(255u))+vec2(0.5);vColor=vec4(mode==8u&&(flags&128u)!=0u?vec3(128.0/255.0):uDraw[5].rgb,1.0);\n"
                                 "uint semi=mode==0u?(aTex.z&2u)!=0u?aTex.y&1u:0u:(mode&8u)!=0u?aTex.y&1u:0u;\n"
                                 "if(uDraw[6].w>0.5&&mode==0u)semi=0u;vReflective=(aTex.z&1u)!=0u&&(info.z&3u)==0u?1.0:0.0;vLocalNormal=localNormal;vEnvironmentNormal=aN.xyz;vCarFlags=uvec3(mode,flags,aTex.y);\n"
-                                "vDepth=c.z;vFog=vec2(0.0);vAtmospherePosition=c;vCarTex=uvec4(info.xy,semi,index<settings.z?1u:0u);uint hdPage=info.w&7u;if(hdPage>0u&&hdPage<=6u)vCarTex.w|=2u|(hdPage<<2)|(info.w&0xff20u)|(wheelShadowUV?64u:0u)|((partTransform==12u||partTransform==13u)&&(index==17u||index==37u)&&mode==0u?128u:0u);vRegion=index<settings.z?ivec4(meta(198u+index)):ivec4(0);\n"
+                                "vDepth=c.z;vFog=vec2(0.0);vAtmospherePosition=c;vCarTex=uvec4(info.xy,semi,index<settings.z?1u:0u);uint hdPage=info.w&7u;if(hdPage>0u&&hdPage<=6u&&((info.w&16u)==0u||hdGlass))vCarTex.w|=2u|(hdPage<<2)|(info.w&0xff20u)|(wheelShadowUV?64u:0u);vRegion=index<settings.z?ivec4(meta(198u+index)):ivec4(0);\n"
                                 "if(uDraw[6].x>2.5){uvec4 map=meta(197u);vUV=aUV+vec2(0.5);vColor=aColor/255.0;vCarTex=uvec4(map.xy,2u,1u); }\n"
                                 "float decal=uDraw[6].w>0.5?0.0:max(aExtra.w,(info.z&3u)!=0u?0.25:0.0);float biased=max(c.z-decal,0.0001);"
                                 "float clipZ=decal>0.0?(biased*uDraw[3].z+uDraw[3].w)*c.z/biased:c.z*uDraw[3].z+uDraw[3].w;"
@@ -4301,22 +4722,24 @@ static const char carVertex[] = "layout(location=0) in vec4 aPos; layout(locatio
     "flat in uvec4 vCarTex;flat in ivec4 vRegion;flat in uvec3 vCarFlags;flat in uint vCarUV16;in vec2 vHDUV;smooth in vec3 vEnvironmentNormal;uvec2 carWindow,carOrigin;\n" \
     "#define vWindow carWindow\n#define vWindowOrigin carOrigin\n" HD_BOUNDED_WINDOW_GLSL VID_PSX_SAMPLING_GLSL HD_VRAM_WORD_GLSL HD_PSX_COLOR_GLSL HD_PSX_PREMULTIPLIED_GLSL "uniform vec4 uDraw[32];uniform highp usampler2D uAux0;uniform highp sampler2DArray uAux4;in vec3 vAtmospherePosition;\n" HD_FOG_BODY_GLSL HD_LIGHTING_FRAGMENT_GLSL HD_CAR_SUN_GLSL HD_WHEEL_UPGRADE_GLSL HD_CAR_ATLAS_GLSL environment "uvec4 hdCarMeta(uint id){return texelFetch(uAux0,ivec2(int(id),int(uDraw[4].w)),0);}\n" \
     "void main(){carWindow=uvec2(0u);carOrigin=uvec2(0u);uvec4 tex=vCarTex;bool premul=uParams[1].y>0.5;uint blend=(tex.y>>5)&3u;bool additive=premul&&blend!=0u;if(!additive)hdLightingPrepareNormal(hdCarNormal(),true);vec2 uv=vUV;vec3 tint=vColor.rgb;ivec4 region=vRegion;\n" \
-    "if(uDraw[6].x>0.5){uint pass=uint(uDraw[6].x);region=ivec4(hdCarMeta(249u+pass-1u));if(pass<=2u){uvec4 map=hdCarMeta(pass==1u?194u:195u),colors=hdCarMeta(196u);" \
+    "if(uDraw[6].x>0.5){uint pass=uint(uDraw[6].x);region=ivec4(hdCarMeta(249u+pass-1u));if(pass<=2u){" \
+    "if((tex.w&2u)!=0u&&hdCarAtlasSample(vUV,vHDUV,vCarUV16!=0u,vRegion,tex.w).a<0.999)discard;" \
+    "uvec4 map=hdCarMeta(pass==1u?194u:195u),colors=hdCarMeta(196u);" \
     "uint mode=vCarFlags.x,flags=vCarFlags.y,facet=vCarFlags.z;bool enabled=(mode&1u)!=0u&&(map.x!=0u||map.z!=0u||map.w!=0u);uint light=colors.x;" \
     "if(pass==1u){vec2 n=vec2(vEnvironmentNormal.x*uDraw[6].y+vEnvironmentNormal.z*uDraw[6].z,-vEnvironmentNormal.x*uDraw[6].z+vEnvironmentNormal.z*uDraw[6].y);" \
     "uv=vec2(n.x,abs(n.y))+vec2(map.z+64u,map.w)+vec2(0.5);if(mode!=1u)light=(flags&1u)!=0u?colors.z:(facet&4u)!=0u?colors.y:colors.x;}" \
     "else{enabled=enabled&&(facet&1011u)!=0u;uv=vEnvironmentNormal.yz+vec2(map.z+64u,map.w+colors.w)+vec2(0.5);carWindow=uvec2(128u,192u);}" \
     "carOrigin=map.zw;tint=vec3(float(light)/255.0);tex=uvec4(map.xy,2u,enabled?1u:0u);}}" \
     "if((tex.w&1u)==0u)discard;bool semi=tex.z!=0u;uint stp=uint(uParams[0].x);\n" \
-    "bool bumperAlpha=(tex.w&128u)!=0u;bool bumperAlphaPass=uParams[0].z>2.5;if(bumperAlphaPass&&!bumperAlpha)discard;\n" \
-    "if(!bumperAlphaPass&&uParams[0].z>1.5){if(!semi||(!premul&&((tex.y>>5)&3u)!=uint(uParams[0].w)))discard;stp=2u;}\n" \
+    "bool atlasAlpha=(tex.w&66u)==2u;bool atlasAlphaPass=uParams[0].z>2.5;if(atlasAlphaPass&&!atlasAlpha)discard;if(atlasAlpha)semi=false;\n" \
+    "if(!atlasAlphaPass&&uParams[0].z>1.5){if(!semi||(!premul&&((tex.y>>5)&3u)!=uint(uParams[0].w)))discard;stp=2u;}\n" \
     "else if(uParams[0].z>0.5)stp=semi?1u:0u;else if(!semi)stp=0u;\n" \
     "if((tex.w&64u)!=0u){float opacity=hdCarAtlasSample(vUV,vHDUV,true,vRegion,tex.w).a;" \
     "if(opacity<=0.0)discard;outColor=vec4(vec3(opacity*(1.0-hdFogAmount())),1.0);return;}\n" \
     "uvec2 pixel=uvec2(ivec2(floor(uv)));pixel=(pixel&(~carWindow))|(carOrigin&carWindow);uint word=vidPsxDecode(tex.y,tex.x,ivec2(pixel));bool integrated=uParams[1].z>0.5&&semi&&blend==0u;if(integrated)stp=(word&32768u)!=0u?2u:1u;\n" \
     "vec4 c=hdPsxColor(uv,tex.y,tex.x,region,stp,word);if((tex.w&2u)!=0u){vec3 palette=c.rgb;c=hdCarAtlasSample(uv,vHDUV,vCarUV16!=0u,region,tex.w);if((tex.w&32u)!=0u)c.rgb=hdWheelUpgrade(c.rgb,palette);}\n" \
-    "if(c.a==0.0||(bumperAlpha&&(bumperAlphaPass==(c.a>=0.999))))discard;\n" \
-    "vec3 lit=hdCarSun(hdCarEnvironment(hdLighting(clamp(c.rgb*tint*(255.0/128.0),0.0,1.0),c.rgb)));outColor=bumperAlphaPass?vec4(hdFog(lit),c.a):integrated?hdPsxPremultiplied(hdFog(lit),0u,(word&32768u)!=0u):premul?hdPsxPremultiplied(additive?lit*(1.0-hdFogAmount()):hdFog(lit),blend,true):vec4(hdFog(lit),uParams[0].y); }\n"
+    "if(c.a==0.0||(atlasAlpha&&(atlasAlphaPass==(c.a>=0.999))))discard;\n" \
+    "vec3 lit=hdCarSun(hdCarEnvironment(hdLighting(clamp(c.rgb*tint*(255.0/128.0),0.0,1.0),c.rgb)));outColor=atlasAlphaPass?vec4(hdFog(lit),c.a):integrated?hdPsxPremultiplied(hdFog(lit),0u,(word&32768u)!=0u):premul?hdPsxPremultiplied(additive?lit*(1.0-hdFogAmount()):hdFog(lit),blend,true):vec4(hdFog(lit),uParams[0].y); }\n"
 
 static const char carFragment[] = HD_CAR_FRAGMENT_GLSL("vec3 hdCarEnvironment(vec3 base){return base;}\n");
 static const char carCompositeFragment[] = HD_CAR_FRAGMENT_GLSL(HD_CAR_ENVIRONMENT_GLSL);
@@ -4386,13 +4809,14 @@ static bool hd_car_resources(void)
     {
         if (carMaterial[orientation] == 0)
             carMaterial[orientation] = hd_car_material(VID_BLEND_NONE, true, 0, orientation + 1, 1, 1);
-        if (carBumperAlphaMaterials[orientation] == 0)
-            carBumperAlphaMaterials[orientation] = hd_car_material(VID_BLEND_ALPHA, false, 0, orientation + 1, 1, 3);
+        if (carAtlasAlphaMaterials[orientation] == 0)
+            carAtlasAlphaMaterials[orientation] = hd_car_material(VID_BLEND_ALPHA, false, 0, orientation + 1, 1, 3);
         if (carShadowMaterials[orientation] == 0)
             carShadowMaterials[orientation] = hd_car_material(orientation == 0 ? VID_BLEND_NONE : VID_BLEND_SUBTRACT, false, orientation == 0 ? 1.0f : 2.0f, 0);
-        if (carMaterial[orientation] == 0 || carBumperAlphaMaterials[orientation] == 0 || carShadowMaterials[orientation] == 0 ||
+        if (carMaterial[orientation] == 0 || carAtlasAlphaMaterials[orientation] == 0 || carShadowMaterials[orientation] == 0 ||
             !hd_car_bind_atlas(carMaterial[orientation], carAtlas.texture) ||
-            !hd_car_bind_atlas(carBumperAlphaMaterials[orientation], carAtlas.texture) ||
+            !hd_car_bind_atlas(carAtlasAlphaMaterials[orientation], carAtlas.texture) ||
+            !hd_car_bind_atlas(carCubeAtlasAlphaMaterials[orientation], carAtlas.texture) ||
             !hd_car_bind_atlas(carShadowMaterials[orientation], carAtlas.texture) ||
             !hd_car_bind_atlas(carCubeMaterials[orientation], carAtlas.texture))
             return false;
@@ -4531,7 +4955,12 @@ static void hd_car_vertex_normals(const Transformer::zObj *object, VEC3F *normal
 
 static bool hd_car_layered_part(const HdCarModel *car, sint32 part)
 {
-    return car->type < 28 && (part == 12 || part == 13 || part == 31 || part == 45 || part == 46 || ((uint8)R3DCar::ObjectInfo[part][1] & 9) == 8);
+    if (car->type >= 28)
+        return false;
+    // Recessed headlight housings sit behind the bodywork instead of on top of it.
+    if ((part == 28 || part == 29) && R3DCar::RecessedLight[car->type] != 0)
+        return false;
+    return part == 12 || part == 13 || part == 31 || part == 45 || part == 46 || ((uint8)R3DCar::ObjectInfo[part][1] & 9) == 8;
 }
 
 static float hd_car_decal_bias(const HdCarModel *car, sint32 part)
@@ -4595,7 +5024,11 @@ static sint32 hd_car_front_shadow_wheel(const HdCarModel *car, sint32 part, cons
         return -1;
     const Transformer::zObj *object = car->parts[5].object;
     const coorddef &parent = car->scene->obj[0]->translation;
-    const float centerX = (parent.x - object->translation.x) / 256.0f;
+    const coorddef &firstHub = car->parts[47].object->translation;
+    const coorddef &secondHub = car->parts[48].object->translation;
+    // The exported GEO can reverse the wheel slots' physical sides.
+    const float frontCenterX = (((float)firstHub.x + secondHub.x) * 0.5f - object->translation.x) / 256.0f;
+    const bool firstHubPositive = firstHub.x > secondHub.x;
     const float centerZ = (parent.z - object->translation.z) / 256.0f;
     const uint8 ids[3] = {facet->vertexId0, facet->vertexId1, facet->vertexId2};
     sint32 side = -1;
@@ -4605,7 +5038,7 @@ static sint32 hd_car_front_shadow_wheel(const HdCarModel *car, sint32 part, cons
         const float *position = object->vertex32 != 0 ? object->vertex32 + id * 3 : 0;
         const float x = position != 0 ? position[0] : object->vertex[id].x;
         const float z = position != 0 ? position[2] : object->vertex[id].z;
-        const sint32 wheel = x > centerX ? 1 : 0;
+        const sint32 wheel = (x > frontCenterX) == firstHubPositive ? 0 : 1;
         if (z <= centerZ || (side >= 0 && wheel != side))
             return -1;
         side = wheel;
@@ -4753,7 +5186,10 @@ static bool hd_car_build(HdCarModel *car)
                 }
                 vertex->tex[0] = facet->textureIndex;
                 vertex->tex[1] = (uint16)facet->flag;
-                vertex->tex[2] = (uint16)envmap;
+                vertex->tex[2] = (uint16)envmap |
+                    (hd_car_glass_facet(index, facet->textureIndex, (uint16)facet->flag) ? 256 : 0) |
+                    (hd_car_arch_cutout(car->type, index, facet->textureIndex) ? 512 : 0) |
+                    (hd_car_body_exact_uv(index, facet->textureIndex) ? HD_CAR_BODY_EXACT_UV : 0);
                 vertex->tex[3] |= transformIndex;
             }
         }
@@ -4888,8 +5324,8 @@ static void hd_car_upload(void)
                 ? (uint16)car->source->render.colorIndex : 255;
             row[index * 4 + 3] = source < 6 && car->highResPages[source] != 0 && (color >= 16 || color == carColor)
                 ? (uint16)((source + 1) | carAtlasMapping[slot * 6 + source]) : 0;
-            if (car->source != 0 && hd_z3_uses_stripe_palette(car->type, index, car->source->render.upgradeFlags))
-                row[index * 4 + 3] = 0;
+            if (row[index * 4 + 3] != 0 && car->source != 0 && hd_z3_uses_stripe_palette(car->type, index, car->source->render.upgradeFlags))
+                row[index * 4 + 3] = index == 4 ? (uint16)(row[index * 4 + 3] | HD_CAR_ATLAS_GLASS_ONLY) : 0;
             if (row[index * 4 + 3] != 0 && car->source != 0 && hd_z3_wheel_upgrade(car->type, index, car->source->render.upgradeFlags))
                 row[index * 4 + 3] |= 32;
             HdTextureRegion region = {0};
@@ -5141,12 +5577,14 @@ static uint8 hd_car_facet_coverage(const Draw::tPixMap *pixmap, const Transforme
     return coverage;
 }
 
-static bool hd_car_has_hd_page(const HdCarModel *car, sint32 texture)
+static const HdCarAtlasPage *hd_car_surface_page(const HdCarModel *car, sint32 texture, bool glass = false)
 {
     const uint8 page = car->highResSource[texture];
     const uint8 paint = car->highResColor[texture];
     return page < 6 && car->highResPages[page] != 0
-        && (paint >= 16 || (car->source != 0 && paint == car->source->render.colorIndex));
+        && (paint >= 16 || (car->source != 0 && paint == car->source->render.colorIndex))
+        && (car->source == 0 || (glass && texture == 4) || !hd_z3_uses_stripe_palette(car->type, texture, car->source->render.upgradeFlags))
+        ? car->highResPages[page] : 0;
 }
 
 static bool hd_car_surface(const HdCarModel *car, sint32 part, const Transformer::zFacet *facet, sint32 detail, HdCarSurface *surface)
@@ -5185,7 +5623,7 @@ static bool hd_car_surface(const HdCarModel *car, sint32 part, const Transformer
     const bool preciseUV = object->uv16 != 0 || object->uv32 != 0;
     const bool housing = (part == 28 || part == 29) && facet->textureIndex == 29
         && mode == 8 && (flags & 1) == 0 && preciseUV;
-    if (housing && texture == 35 && !hd_car_has_hd_page(car, 35) && hd_car_has_hd_page(car, 29))
+    if (housing && texture == 35 && !hd_car_surface_page(car, 35) && hd_car_surface_page(car, 29))
     {
         texture = 29;
         u = v = 0;
@@ -5214,19 +5652,43 @@ static bool hd_car_surface(const HdCarModel *car, sint32 part, const Transformer
     const bool frontLightDecal = part == 22 && texture == 38 && mode == 8 && (flags & 1) == 0 && preciseUV;
     const bool bumperDetail = (part == 12 || part == 13) && texture == 38
         && mode == 0 && (flags & 1) == 0 && preciseUV;
-    surface->hdBumperAlpha = (part == 12 || part == 13) && (texture == 17 || texture == 37) && mode == 0 && hd_car_has_hd_page(car, texture);
-    const bool useHdCoverage = (wheelShadow || relocatedSignal || frontLightDecal || (housing && texture == 29) || bumperDetail || surface->hdBumperAlpha)
-        && hd_car_has_hd_page(car, texture);
-    // The exported mask supplies the coverage for a subtractive wheel shadow.
+    const bool hdGlass = which == 0 && hd_car_glass_facet(part, texture, flags);
+    const bool hdArch = which == 0 && hd_car_arch_cutout(car->type, part, texture);
+    const bool hdBumper = (part == 12 || part == 13) && (texture == 17 || texture == 37) && mode == 0;
+    const HdCarAtlasPage *atlas = hd_car_surface_page(car, texture, hdGlass);
+    const bool useHdCoverage = atlas != 0 && (hdGlass || hdBumper || hdArch || wheelShadow || relocatedSignal ||
+        frontLightDecal || (housing && texture == 29) || bumperDetail);
+    // Preserve the existing caster coverage and the subtractive wheel-shadow pass.
     uint8 coverage = useHdCoverage ? (wheelShadow ? 2 : 1)
         : hd_car_facet_coverage(car->pixmaps + texture, facet, u, v, surface);
-    surface->castsShadow = !surface->hdBumperAlpha && (car->pixmaps[texture].flag & 3) == 0;
+    surface->castsShadow = !(atlas != 0 && (hdGlass || hdBumper)) && (car->pixmaps[texture].flag & 3) == 0;
     surface->blend = (car->pixmaps[texture].tpage >> 5) & 3;
     surface->semi = (flags & 1) != 0 && ((mode == 0 && (envmap & 2) != 0 && detail != 3) || (mode & 8) != 0);
     surface->opaque = (coverage & (surface->semi ? 1 : 3)) != 0;
     surface->castsShadow = surface->castsShadow && surface->opaque;
     surface->semi = surface->semi && (coverage & 2) != 0;
     surface->opaque = surface->opaque || (surface->semi && surface->blend == 0);
+    surface->hdAtlasAlpha = false;
+    if (atlas != 0 && !wheelShadow)
+    {
+        // The HD texture supplies visible coverage independently of the PSX palette.
+        surface->opaque = true;
+        surface->semi = false;
+        surface->hdAtlasAlpha = atlas->hasAlpha;
+        if (surface->hdAtlasAlpha && preciseUV && which == 0 &&
+            (mode == 0 || hd_car_body_exact_uv(part, texture) || hdGlass || hdArch))
+        {
+            const ptrdiff_t start = (facet - object->facet) * 6;
+            float uv[3][2];
+            for (sint32 corner = 0; corner < 3; ++corner)
+            {
+                const ptrdiff_t i = start + corner * 2;
+                uv[corner][0] = (object->uv32 != 0 ? object->uv32[i] * 256.0f : object->uv16[i] * (256.0f / 65535.0f)) + u;
+                uv[corner][1] = (object->uv32 != 0 ? object->uv32[i + 1] * 256.0f : object->uv16[i + 1] * (256.0f / 65535.0f)) + v;
+            }
+            surface->hdAtlasAlpha = hd_car_atlas_has_alpha(*atlas, uv);
+        }
+    }
     return true;
 }
 
@@ -5436,7 +5898,7 @@ static void hd_cars_view(float phase, const MATRIXF *camera, const HdViewPose *v
                     for (uint32 face = 0; face < part->geometry.count / 3; ++face)
                     {
                         const HdCarSurface *surface = surfaces + face;
-                        if (!surface->valid || !surface->semi || surface->blend == 0)
+                        if (!surface->valid || (!surface->hdAtlasAlpha && (!surface->semi || surface->blend == 0)))
                             continue;
                         const Transformer::zFacet *source = part->object->facet + part->facets[face];
                         const sint32 frontWheel = hd_car_front_shadow_wheel(car, index, source);
@@ -5447,7 +5909,8 @@ static void hd_cars_view(float phase, const MATRIXF *camera, const HdViewPose *v
                         mesh.mesh = car->batchMesh;
                         mesh.carVariant = (sint16)detail;
                         mesh.count = 3;
-                        hd_world_submit(&mesh, &submitModel, camera, view, viewport, logicalHeight, -1, average * 0x10101, slot, 0, 1, 0, part->batchFirst + face * 3, 0, 1, &key, carSemiMaterials[surface->blend == 2 ? 2 : 0][orientation]);
+                        VID_MATERIAL *material = surface->hdAtlasAlpha ? carAtlasAlphaMaterials[orientation] : carSemiMaterials[surface->blend == 2 ? 2 : 0][orientation];
+                        hd_world_submit(&mesh, &submitModel, camera, view, viewport, logicalHeight, -1, average * 0x10101, slot, 0, 1, 0, part->batchFirst + face * 3, 0, 1, &key, material);
                     }
                 if (cubeRendering)
                     continue;
@@ -5469,9 +5932,10 @@ static void hd_cars_view(float phase, const MATRIXF *camera, const HdViewPose *v
                 mesh.count = 3;
                 HdOrderKey key = {order->bucket, HD_ORDER_CARS, (uint32)order->group, (uint32)bucket, (uint32)(slot * 57 + index), part->object->numFacet - 1 - part->facets[face], 0};
                 key.pass = 1;
-                if (surface.hdBumperAlpha && hd_car_semi_enabled != 0)
+                if (surface.hdAtlasAlpha && hd_car_semi_enabled != 0)
                 {
-                    hd_world_submit(&mesh, &submitModel, camera, view, viewport, logicalHeight, -1, average * 0x10101, slot, 0, 1, 0, part->batchFirst + face * 3, detail == 3 ? 1 : 0, 1, &key, carBumperAlphaMaterials[orientation]);
+                    VID_MATERIAL *material = combined ? carCubeAtlasAlphaMaterials[orientation] : carAtlasAlphaMaterials[orientation];
+                    hd_world_submit(&mesh, &submitModel, camera, view, viewport, logicalHeight, -1, average * 0x10101, slot, 0, 1, 0, part->batchFirst + face * 3, detail == 3 ? 1 : 0, 1, &key, material);
                     ++hd_car_semi_draws;
                 }
                 else if (surface.semi && surface.blend != 0 && hd_car_semi_enabled != 0)
@@ -5544,11 +6008,11 @@ static bool hd_chunk_visible(const HdViewPose *view, sint32 chunk, bool objects,
     if (dx * dx + dz * dz > view->world.chunkFarSquared * 4)
         return false;
     sint32 count = Track::gInViewCount[source];
-    if (count > 36)
+    if (count > Track::MaxVisibleChunks)
         return false;
     for (sint32 i = 0; i < count; ++i)
     {
-        uint16 entry = ((const sint16 *)Track::gInViewList)[source * 32 + i];
+        uint16 entry = Track::gInViewList[source][i];
         if ((entry & 1023) == chunk && (entry & (rejectMask != 0 ? rejectMask : objects ? 0x4800 : 0x2800)) == 0)
             return true;
     }
@@ -5558,12 +6022,12 @@ static bool hd_chunk_visible(const HdViewPose *view, sint32 chunk, bool objects,
 static bool hd_chunk_range(const HdViewPose *view, uint16 rejectMask, sint32 *first, sint32 *count)
 {
     sint32 source = view->world.chunk;
-    if (source < 0 || source >= worldChunkCount || Track::gInViewCount == 0 || Track::gInViewList == 0 || Track::gInViewCount[source] > 36)
+    if (source < 0 || source >= worldChunkCount || Track::gInViewCount == 0 || Track::gInViewList == 0 || Track::gInViewCount[source] > Track::MaxVisibleChunks)
         return false;
     sint32 low = worldChunkCount, high = -worldChunkCount;
     for (sint32 i = 0; i < Track::gInViewCount[source]; ++i)
     {
-        uint16 entry = ((const sint16 *)Track::gInViewList)[source * 32 + i];
+        uint16 entry = Track::gInViewList[source][i];
         sint32 chunk = entry & 1023;
         if (chunk >= worldChunkCount || (entry & rejectMask) != 0)
             continue;
@@ -5742,7 +6206,7 @@ static bool hd_object_visible(const HdObjectEntry *entry, const HdViewPose *view
     if (chunk >= (uint32)worldChunkCount)
         return false;
     if (entry->kind == 3)
-        return entry->ordinal < 32 && Track::gInViewList != 0 && (Track::gInViewList[chunk][entry->ordinal] & 0x1000) != 0;
+        return Track::gInViewList != 0 && entry->ordinal < Track::MaxVisibleChunks && (Track::gInViewList[chunk][entry->ordinal] & 0x1000) != 0;
     sint32 track = view->world.track;
     if ((track == 4 && (chunk - 1 < 40 || chunk - 61 < 30 || chunk - 108 < 9)) || (track == 0 && (chunk - 1 < 53 || chunk - 68 < 28 || chunk - 108 < 20)))
         return false;
@@ -5800,7 +6264,8 @@ static void hd_object_matrix(const HdObjectEntry *entry, float phase, const MATR
 
 static bool hd_static_world_candidate(const HdObjectEntry *entry)
 {
-    return entry->kind <= 2 && entry->current.active && (entry->current.type == 1 || entry->current.type == 2 || entry->current.type == 5) && !entry->current.billboard && entry->pieceCount == 0 && entry->current.orderOffset != -1 && entry->current.definition >= 0 && entry->current.definition < worldDefinitionCount;
+    return entry->kind <= 2 && entry->current.active && (entry->current.type == 1 || entry->current.type == 2 || entry->current.type == 5) && !entry->current.billboard && entry->pieceCount == 0 && entry->current.orderOffset != -1 && entry->current.definition >= 0 && entry->current.definition < worldDefinitionCount &&
+           !worldDefinitions[entry->current.definition].authoredNormals;
 }
 
 static bool hd_static_world_match(uint32 index, const MATRIXF *model)
@@ -5971,7 +6436,8 @@ static bool hd_static_world_view(sint32 player, float phase, const MATRIXF *came
 
 static bool hd_billboard_candidate(const HdObjectEntry *entry)
 {
-    return entry->current.active && entry->current.billboard && entry->pieceCount == 0 && entry->current.orderOffset != -1 && entry->current.definition >= 0 && entry->current.definition < worldDefinitionCount;
+    return entry->current.active && entry->current.billboard && entry->pieceCount == 0 && entry->current.orderOffset != -1 && entry->current.definition >= 0 && entry->current.definition < worldDefinitionCount &&
+           !worldDefinitions[entry->current.definition].authoredNormals;
 }
 
 static bool hd_fixed_billboard_candidate(const HdObjectEntry *entry)
@@ -5995,7 +6461,7 @@ static bool hd_fixed_billboard_match(uint32 index)
     return true;
 }
 
-static void hd_fixed_billboard_vertex(VID_VERTEX3D *out, const VID_VERTEX16 *in, const VEC3F *axis, const VEC3F *scale, sint16 light, const CVECTOR *color, uint32 corner)
+static void hd_fixed_billboard_vertex(VID_VERTEX3D *out, const VID_VERTEX16 *in, const VEC3F *axis, const VEC3F *scale, sint16 light, const CVECTOR *color)
 {
     memset(out, 0, sizeof(*out));
     out->pos[0] = axis->x;
@@ -6016,7 +6482,7 @@ static void hd_fixed_billboard_vertex(VID_VERTEX3D *out, const VID_VERTEX16 *in,
     out->color[1] = scale->x / scale->z;
     out->color[2] = scale->z / scale->x;
     out->color[3] = axis->y;
-    out->extra[3] = (float)(in->tex[3] | (color != 0 ? 65536 : 0) | ((corner) << 17) | ((uint32)floorf(in->extra[3] * 4 + 0.5f) << 19));
+    out->extra[3] = (float)(in->tex[3] | (color != 0 ? 65536 : 0) | ((uint32)in->tex[1] << 17) | ((uint32)floorf(in->extra[3] * 4 + 0.5f) << 19));
 }
 
 static bool hd_fixed_billboard_build(void)
@@ -6099,7 +6565,7 @@ static bool hd_fixed_billboard_build(void)
             VEC3F axis;
             for (sint32 row = 0; row < 3; ++row)
                 axis.v[row] = entry->current.pose.position.v[row] - worldBatchOrigin.v[row];
-            hd_fixed_billboard_vertex(out, in, &axis, scale, saved->light, color, vertex & 3);
+            hd_fixed_billboard_vertex(out, in, &axis, scale, saved->light, color);
         }
     }
     uint32 objects = 0;
@@ -6195,7 +6661,7 @@ static bool hd_moving_billboards_prepare(void)
                 VEC3F axis = {0, 0, 0}, scale = {1, 1, 1};
                 for (uint32 vertex = 0; vertex < mesh->count / 6 * 4; ++vertex)
                 {
-                    hd_fixed_billboard_vertex(out + used, mesh->sourceVertices + vertex, &axis, &scale, -1, 0, vertex & 3);
+                    hd_fixed_billboard_vertex(out + used, mesh->sourceVertices + vertex, &axis, &scale, -1, 0);
                     out[used++].color[3] = (float)i;
                 }
                 for (sint32 side = 0; side < 2; ++side)
@@ -6262,7 +6728,8 @@ static bool hd_moving_billboards_prepare(void)
 
 static bool hd_billboard_prepare(sint32 player, float phase)
 {
-    return hd_fixed_billboard_build() && (player != 0 || hd_moving_billboards_prepare());
+    // The moving billboard shader uses the same sampler for instance transforms.
+    return hd_fixed_billboard_build() && (player != 0 || hdTrack.texture != 0 || hd_moving_billboards_prepare());
 }
 
 static bool hd_billboard_match(uint32 index, sint32 player, const MATRIXF *model)
@@ -7784,7 +8251,7 @@ static void hd_car_halo_emit(VID_VERTEX2D *vertices, uint32 *used, const HdLensP
         hd_sky_quad(vertices, used, points, colors, 0);
 }
 
-static void hd_halo_shape(VID_VERTEX2D *vertices, uint32 *used, HdLensPoint screen, CVECTOR halo, CVECTOR beam, float sx, float sy, float spin, float angleOuter, float projection, sint32 shape, float depth, float width, float height)
+static void hd_halo_shape(VID_VERTEX2D *vertices, uint32 *used, HdLensPoint screen, CVECTOR halo, CVECTOR beam, float sx, float sy, float spin, float angleOuter, float projection, sint32 shape, float depth, float width, float height, float depthBias = 0)
 {
     if (haloBufferCapture != 0)
     {
@@ -7795,10 +8262,13 @@ static void hd_halo_shape(VID_VERTEX2D *vertices, uint32 *used, HdLensPoint scre
         const uint32 counts[4] = {72, 66, 12, 18};
         values[3][0] = (float)shape;
         values[3][2] = (float)counts[shape];
+        values[6][0] = depthBias;
         hd_halo_buffer_write(haloBufferCapture, *used / 72, values);
         *used += counts[shape];
         return;
     }
+    if (depthBias != 0)
+        depth = depth + depthBias < 1 ? 1 : depth + depthBias;
     CVECTOR black = {0, 0, 0, 0};
     float sine = sinf(spin), cosine = cosf(spin);
     float outerSine = sinf(angleOuter), outerCosine = cosf(angleOuter);
@@ -7873,7 +8343,7 @@ static VEC3F hd_halo_transform(const VEC3F *point, const MATRIXF *model, const M
     return result;
 }
 
-static void hd_car_halo_geometry(VID_VERTEX2D *vertices, uint32 *used, const COORD16 *source, sint16 flag, sint32 type, bool reflection, sint16 reflectOffset, const MATRIXF *model, const MATRIXF *camera, const HdViewPose *view, float width, float height, const float (*menu)[4] = 0, float menuX = 256, float menuY = 120)
+static void hd_car_halo_geometry(VID_VERTEX2D *vertices, uint32 *used, const COORD16 *source, sint16 flag, sint32 type, bool reflection, sint16 reflectOffset, const MATRIXF *model, const MATRIXF *camera, const HdViewPose *view, float width, float height, float depthBias = 0, const float (*menu)[4] = 0, float menuX = 256, float menuY = 120)
 {
     sint32 styleIndex = (type & 127) + (menu != 0 ? 1 : 11);
     if (styleIndex >= 34)
@@ -7946,7 +8416,7 @@ static void hd_car_halo_geometry(VID_VERTEX2D *vertices, uint32 *used, const COO
     float sx = reflection ? -(base + outerSize / 128) / 4096 : (radius + outerSize / 32) / 4096;
     float sy = reflection ? sx : radius / 4096;
     sint32 shape = reflection ? 3 : center.z < 3200 ? 0 : center.z < 7040 ? 1 : 2;
-    hd_halo_shape(vertices, used, screen, halo, beam, sx, sy, reflection ? 0 : spin, reflection ? 0 : angleOuter, projection, shape, menu != 0 ? center.z : center.z / 4, width, height);
+    hd_halo_shape(vertices, used, screen, halo, beam, sx, sy, reflection ? 0 : spin, reflection ? 0 : angleOuter, projection, shape, menu != 0 ? center.z : center.z / 4, width, height, depthBias);
     if (menu == 0)
     {
         if (reflection)
@@ -7982,18 +8452,8 @@ uint32 hd_frontend_halo_geometry(VID_VERTEX2D *vertices, const COORD16 *points, 
     view.projection = 512;
     uint32 first = haloBufferCapture != 0 ? haloBufferOffset : 0;
     uint32 used = first;
-    hd_car_halo_geometry(vertices, &used, points, flag, type, false, 0, 0, 0, &view, 512, 240, matrix, x, y);
-    if (haloBufferCapture != 0)
-        return used - first;
-    for (uint32 i = 0; depthBias != 0 && i < used; ++i)
-    {
-        float depth = vertices[i].pos[3];
-        float biasedDepth = depth + depthBias;
-        if (biasedDepth < 1)
-            biasedDepth = 1;
-        vertices[i].pos[2] = (65536.0f / 65534 - (131070.0f / 65534) / biasedDepth) * depth;
-    }
-    return used;
+    hd_car_halo_geometry(vertices, &used, points, flag, type, false, 0, 0, 0, &view, 512, 240, depthBias, matrix, x, y);
+    return used - first;
 }
 
 bool hd_frontend_halo_buffer_begin(uint32 slot, uint32 faces)
@@ -8019,13 +8479,6 @@ uint32 hd_frontend_halo_buffer_geometry(uint32 slot, uint32 first, const COORD16
     haloBufferCapture = frontendHaloGpu + slot;
     haloBufferOffset = first;
     uint32 used = hd_frontend_halo_geometry(0, points, flag, type, matrix, mirror, x, y, depthBias);
-    if (used != 0 && depthBias != 0)
-    {
-        float values[8][4];
-        memcpy(values, (float *)vid_tex_data(haloBufferCapture->parameters) + first / 72 * 32, sizeof(values));
-        values[6][0] = depthBias;
-        hd_halo_buffer_write(haloBufferCapture, first / 72, values);
-    }
     haloBufferCapture = 0;
     return used;
 }
@@ -8337,7 +8790,8 @@ static void hd_car_halos_view(sint32 player, float phase, const MATRIXF *camera,
                     continue;
                 used = (used + 71) / 72 * 72;
                 uint32 first = used;
-                hd_car_halo_geometry(vertices, &used, points, facet->flag, type, false, car->environment.reflectOffset, &model, camera, view, logicalHeight * viewport.w / viewport.h, logicalHeight);
+                // Match the garage's flare depth offset in world units.
+                hd_car_halo_geometry(vertices, &used, points, facet->flag, type, false, car->environment.reflectOffset, &model, camera, view, logicalHeight * viewport.w / viewport.h, logicalHeight, (float)pose->orderOffset);
                 uint32 mainCount = used - first;
                 HdOrderKey key = {order->bucket, HD_ORDER_CARS, (uint32)order->group, (uint32)bucket, (uint32)(slot * 57 + index), (uint32)(object->numFacet - 1 - face), 1};
                 if (mainCount != 0)
@@ -9619,7 +10073,8 @@ static bool hd_lighting_scene(void *context, const HdLightingProjection *project
     for (sint32 slot = 0; slot < 9 && worldSubmissionValid; ++slot)
     {
         HdCarModel *car = carModels + slot;
-        if (!car->active || car->batchMesh == 0)
+        // A recessed headlight can start inside its own bodywork.
+        if (!car->active || car->batchMesh == 0 || slot == projection->owner)
             continue;
         if (!hd_car_caster_prepare(car, scene->phase))
         {
@@ -9966,6 +10421,20 @@ static bool hd_player_cube_prepare(float phase)
             vid_mat_commit(carCubeMaterials[orientation]);
         }
     for (sint32 orientation = 0; orientation < 2; ++orientation)
+    {
+        if (carCubeAtlasAlphaMaterials[orientation] == 0)
+        {
+            carCubeAtlasAlphaMaterials[orientation] = vid_mat_create();
+            if (carCubeAtlasAlphaMaterials[orientation] == 0)
+                return false;
+            VID_MATERIAL_DATA *material = vid_mat_data(carCubeAtlasAlphaMaterials[orientation]);
+            *material = *vid_mat_read(carAtlasAlphaMaterials[orientation]);
+            material->aux[1] = vid_target_texture(playerCube);
+            material->aux[2] = vid_target_depth_texture(playerCube);
+            material->aux_filter[1] = VID_FILTER_TRILINEAR;
+            material->shader = carCubeShader;
+            vid_mat_commit(carCubeAtlasAlphaMaterials[orientation]);
+        }
         for (sint32 blend = 0; blend < 4; ++blend)
             if (carCubeSemiMaterials[blend][orientation] == 0)
             {
@@ -9980,6 +10449,7 @@ static bool hd_player_cube_prepare(float phase)
                 material->shader = carCubeShader;
                 vid_mat_commit(carCubeSemiMaterials[blend][orientation]);
             }
+    }
     MATRIXF root;
     if (!hd_render_car_pose(owner, phase, &root))
         return false;

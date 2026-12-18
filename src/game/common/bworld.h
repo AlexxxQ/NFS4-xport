@@ -19,7 +19,7 @@ struct tBuildEntry;
 class BWorld
 {
 public:
-    static tBuildEntry gChunkBuildList[36];
+    static tBuildEntry gChunkBuildList[];
 
     static sint32 gChunkCount;
     static void ResetRenderState(void);

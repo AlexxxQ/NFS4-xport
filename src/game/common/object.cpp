@@ -300,12 +300,8 @@ void SetCautionSurface(coorddef *pt, BWorldSm::Pos *slicePos)
     FUNCTION_MARKER(0x800A573C, "NFS4.EXE");
     BWorldSm::FindClosestQuadRez(pt, slicePos, 1);
     Trk::NewSimQuad *simQuad = slicePos->simQuad;
-    if (simQuad && (simQuad->surface & 0x40) == 0)
-    {
-        Track::gSaveSurface->Save(simQuad);
-        simQuad = slicePos->simQuad;
+    if (simQuad && (simQuad->surface & 0x40) == 0 && Track::gSaveSurface->Save(simQuad))
         simQuad->surface |= 0x40;
-    }
 }
 
 void GetObjMaxDimensions(Trk::ObjectDef **pObjDefs, Trk::SimpleInst *objInstance, coorddef *dimensions)
@@ -760,35 +756,33 @@ void Object::InitIMassObjectInfo(void)
     Group *instances = gPersistObjInst;
     gNumIMassObjects = 0;
     IMassObjInst = 0;
-    if (instances && gPersistObjDef)
+    if (instances == 0 || gPersistObjDef == 0)
+        return;
+
+    sint32 count = instances->m_num_elements;
+    Trk::AnimateInst *first = reinterpret_cast<Trk::AnimateInst *>(instances + 1);
+    uint32 movingCount = 0;
+    for (Trk::AnimateInst *object = first; count-- > 0;
+        object = reinterpret_cast<Trk::AnimateInst *>(reinterpret_cast<uint8 *>(object) + object->size))
+        movingCount += object->type == 7;
+
+    if (movingCount == 0 || movingCount > INT32_MAX / sizeof(*IMassObjInst))
+        return;
+    IMassObjInst = static_cast<tIMassObjInfo *>(reservememadr("IMObj info", (sint32)(movingCount * sizeof(*IMassObjInst)), 0));
+    if (IMassObjInst == 0)
+        return;
+
+    count = instances->m_num_elements;
+    for (Trk::AnimateInst *object = first; count-- > 0;
+        object = reinterpret_cast<Trk::AnimateInst *>(reinterpret_cast<uint8 *>(object) + object->size))
     {
-        IMassObjInst = static_cast<tIMassObjInfo *>(reservememadr("IMObj info", ((uint32)instances->m_num_elements << 5), 0));
-        if (IMassObjInst)
-        {
-            instances = gPersistObjInst;
-            sint32 count = instances->m_num_elements;
-            Trk::AnimateInst *objInst = reinterpret_cast<Trk::AnimateInst *>(instances + 1);
-            for (sint32 objIndex = 0; objIndex < count; ++objIndex)
-            {
-                if (objInst->type == 7)
-                {
-                    tIMassObjInfo *info = &IMassObjInst[gNumIMassObjects];
-                    info->animInst = objInst;
-                    GetObjMaxDimensions(Track::gObjDefs, reinterpret_cast<Trk::SimpleInst *>(objInst), &info->dimension);
-                    sint32 index = gNumIMassObjects;
-                    info = &IMassObjInst[index];
-                    sint32 next = (index + 1);
-                    info->lastPos.x = 0;
-                    info->lastPos.y = 0;
-                    info->lastPos.z = 0;
-                    info->lastTick = 0;
-                    gNumIMassObjects = next;
-                }
-                sint32 stride = objInst->size;
-                count = gPersistObjInst->m_num_elements;
-                objInst = reinterpret_cast<Trk::AnimateInst *>(reinterpret_cast<char *>(objInst) + stride);
-            }
-        }
+        if (object->type != 7)
+            continue;
+        tIMassObjInfo &info = IMassObjInst[gNumIMassObjects++];
+        info.animInst = object;
+        GetObjMaxDimensions(Track::gObjDefs, reinterpret_cast<Trk::SimpleInst *>(object), &info.dimension);
+        info.lastPos = {};
+        info.lastTick = 0;
     }
 }
 

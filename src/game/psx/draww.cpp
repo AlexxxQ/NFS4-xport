@@ -39,7 +39,7 @@ struct ChunkObjectInfo
     sint32 doFrustumClip;
     sint32 zClipSq;
     sint32 offset;
-    sint16 *visList;
+    const sint16 *visList;
 };
 
 struct tBuildEntry
@@ -496,6 +496,9 @@ void DrawW::NightColorCalc(Draw::tGiveShelbyMoreCache *sd, POLY_GT4 *prim, CCOOR
 void DrawW::DrawQuad(Draw::tGiveShelbyMoreCache *sd, Trk::Quad *inQuad)
 {
     FUNCTION_MARKER(0x800C64F8, "NFS4.EXE");
+    // A TRH weld can remove a face while retaining the original strip layout.
+    if (inQuad->material < 0)
+        return;
     CCOORD16 *geomVertices = sd->vertices;
     sint16 tx = sd->trans.x;
     sint16 ty = sd->trans.y;
@@ -524,7 +527,9 @@ void DrawW::DrawQuad(Draw::tGiveShelbyMoreCache *sd, Trk::Quad *inQuad)
     if (sd->tVn0.vz < 0 && sd->tVn1.vz < 0 && sd->tVn2.vz < 0 && sd->tVn3.vz < 0)
         return;
     gte_avsz4();
-    Track::tMaterial *currentQuadMat = sd->materials + inQuad->material;
+    if (inQuad->material < 0 || (sd->materials == Track::materials && inQuad->material >= Track::GetMaterialCount()))
+        return;
+    const Track::tMaterial *currentQuadMat = sd->materials + inQuad->material;
     uint8 flag = (uint8)currentQuadMat->flag;
     gte_stotz(&sd->otz);
     sint32 face = (flag >> 3) & 2;
@@ -554,7 +559,7 @@ void DrawW::DrawQuad(Draw::tGiveShelbyMoreCache *sd, Trk::Quad *inQuad)
     sint32 pmxIndex = currentQuadMat->pmxIndex;
     Draw::tPixMap *workPmx = pixmaps + pmxIndex;
     if ((flag & 8) != 0 && sd->fogstate != 0 && sd->startfog <= sd->otz)
-        workPmx = pixmaps + pmxIndex + (uint8)currentQuadMat->mipmap_offset;
+        workPmx = pixmaps + pmxIndex + currentQuadMat->mipmapOffset;
     sint32 originalOtz = sd->otz;
     sint32 offset = sd->offset;
     sint32 save_pre_otz = originalOtz >> 1;
@@ -1010,7 +1015,7 @@ sint32 DrawW::BuildObjectFacets(DRender::tView *Vi, ChunkObjectInfo *gObjInfo)
     sint32 offset = gObjInfo->offset;
     sint32 doFrustumClip = gObjInfo->doFrustumClip;
     sint32 zClipSq = gObjInfo->zClipSq;
-    sint16 *visList = gObjInfo->visList;
+    const sint16 *visList = gObjInfo->visList;
     Draw::tGiveShelbyMoreCache *world = &gNativeRenderCache.world;
     Draw::DCache *sd = &gNativeRenderCache.horizonDraw;
     world->matB.t[2] = 0;
@@ -1021,7 +1026,7 @@ sint32 DrawW::BuildObjectFacets(DRender::tView *Vi, ChunkObjectInfo *gObjInfo)
     coorddef cp;
     for (sint32 objectIndex = 0; objectIndex < groupNumElements; ++objectIndex, objInstance = reinterpret_cast<Trk::SimpleInst *>(reinterpret_cast<uint8 *>(objInstance) + objInstance->size))
     {
-        if (visList != 0 && (static_cast<uint16>(visList[objectIndex]) & 0x1000) == 0)
+        if (visList != 0 && (objectIndex >= Track::MaxVisibleChunks || (static_cast<uint16>(visList[objectIndex]) & 0x1000) == 0))
             continue;
         sint32 objectOffset = offset;
         if (objectOffset == 0)
@@ -1910,7 +1915,7 @@ void DrawW::CaptureRoadSource(HdRoadSource *source)
             source->lineValid[type] = true;
         }
     sint32 index = gInitialArt.shapeCount - 1;
-    if (gInitialArt.pPmx != 0 && index >= 0 && index < Track::GetArtCapacity())
+    if (gInitialArt.pPmx != 0 && index >= 0 && index < Track::GetPixmapCount())
     {
         source->spike = gInitialArt.pPmx[index];
         source->spikeValid = true;
@@ -1994,8 +1999,8 @@ void DrawW::BuildSpikeBelt(DRender::tView *Vi, sint32 scale, Draw::DCache *sd)
     }
     Track::tMaterial material;
     material.flag = 0;
-    material.mipmap_offset = 0;
-    material.pmxIndex = (sint16)(uint32(gInitialArt.shapeCount) - 1);
+    material.mipmapOffset = 0;
+    material.pmxIndex = gInitialArt.shapeCount - 1;
     Draw::tGiveShelbyMoreCache *world = reinterpret_cast<Draw::tGiveShelbyMoreCache *>(sd);
     world->nightFlags = 0;
     coorddef tmp, tmp2;
