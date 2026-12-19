@@ -18,5 +18,6 @@ sint32 SNDplaysetdef(struct SNDPLAYOPTS *options)
     options->use3dpos = 0;
     options->azimuth = 0;
     options->elevation = 0;
+    options->preserveQuietVolume = 0;
     return 0;
 }

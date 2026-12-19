@@ -40,6 +40,20 @@ void Audio::InitDriver(sint32 buffersize, sint32 spusize)
     direct3davail = 0;
 }
 
+void Audio::SetOutputMode(sint32 mode)
+{
+    gStereoMode = mode != 1;
+    direct3davail = mode == 2;
+    SNDSYSOPTS opts;
+    SNDSYS::getopts(&opts);
+    const sint32 channels = gStereoMode ? 2 : 1;
+    if (opts.set.outputchannels != channels)
+    {
+        opts.set.outputchannels = channels;
+        SNDSYS::setopts(&opts);
+    }
+}
+
 void Audio::DeInitDriver(void)
 {
     FUNCTION_MARKER(0x800BBC64, "NFS4.EXE");

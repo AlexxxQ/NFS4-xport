@@ -134,13 +134,12 @@ AudioCmn::tAsyncSfxSlot AudioCmn::gSfxSlot[32];
 sint32 AudioCmn::MusicLevel(sint32 level)
 {
     FUNCTION_MARKER(0x80076420, "NFS4.EXE");
-    sint32 curve = level;
-    if (level >= 86)
-    {
-        sint32 scaled = ((level - 85) * 7);
-        curve = scaled / 2 + 85;
-    }
-    return (curve * 70) >> 7;
+    return VoiceLevel(level * 35, 6);
+}
+
+sint32 AudioCmn::VolumeSegments(sint32 level)
+{
+    return (level * 15 + 126) / 127;
 }
 
 sint32 AudioCmn::GetTrackRecordLapTime(void)
@@ -493,9 +492,21 @@ sint32 AudioCmn::GetAsyncSfx(sint32 bank, sint32 patch, bool checkonly)
     return -1;
 }
 
+void AudioCmn::ApplyRaceSettings(void)
+{
+    const GameSetup::tUserSetting &settings = GameSetup::gData.userSetting;
+    gMasterMusicLevel = settings.musicLevel;
+    gMasterSFXLevel = settings.sfxLevel;
+    gMasterEngineLevel = settings.engineLevel;
+    gMasterFENarrationLevel = settings.speechLevel;
+    gMasterAmbientLevel = settings.ambientLevel;
+    Audio::SetOutputMode(settings.audioMode);
+}
+
 void AudioCmn::Init(void)
 {
     FUNCTION_MARKER(0x80076A74, "NFS4.EXE");
+    ApplyRaceSettings();
     if (kAudioOn != 0)
     {
         InitChannelArray();
@@ -533,7 +544,6 @@ void AudioCmn::Init(void)
     gResume = 0;
     gStreamRestartTimer = 0;
     gQuickSirenCount = 0;
-    GameSetup::gData.userSetting.sfxLevel = gMasterSFXLevel;
 }
 
 void AudioCmn::Reset(void)
@@ -625,7 +635,6 @@ void AudioCmn::Reset(void)
     sint32 threshold = AudioMus::Threshold();
     if (buffered < (threshold - 100))
     {
-        GameSetup::gData.userSetting.musicLevel = 0;
         gMasterMusicLevel = 0;
         AudioMus::Volume(MusicLevel(0));
     }
@@ -1002,35 +1011,35 @@ sint32 AudioCmn::PlayDoppleredSound(sint32 bhandle, sint32 patchNum, sint32 azim
     sint32 volume;
     if (patchNum == 125)
     {
-        volume = (gMasterSFXLevel * vol) >> 7;
+        volume = VoiceLevel(gMasterSFXLevel * vol, 7);
     }
     else if (bhandle == -4)
     {
-        volume = (gMasterFENarrationLevel * 129) >> 7;
+        volume = VoiceLevel(gMasterFENarrationLevel * 129, 7);
     }
     else if (bhandle == gSndBnk[2].bnkID)
     {
-        volume = (gMasterAmbientLevel * (vol * 39)) >> 14;
+        volume = VoiceLevel(gMasterAmbientLevel * (vol * 39), 14);
     }
     else if (bhandle == gSndBnk[5].bnkID)
     {
-        volume = (gMasterAmbientLevel * (vol * 130)) >> 14;
+        volume = VoiceLevel(gMasterAmbientLevel * (vol * 130), 14);
     }
     else if (patchNum == 22 || patchNum == 18)
     {
-        volume = (gMasterSFXLevel * vol) >> 7;
+        volume = VoiceLevel(gMasterSFXLevel * vol, 7);
     }
     else if (patchNum == 3 && (bhandle == gSndBnk[0].bnkID || bhandle == gSndBnk[2].bnkID))
     {
-        volume = (gMasterSFXLevel * (vol * 127)) >> 14;
+        volume = VoiceLevel(gMasterSFXLevel * (vol * 127), 14);
     }
     else if (patchNum == 0)
     {
-        volume = (gMasterEngineLevel * (vol * 14)) >> 14;
+        volume = VoiceLevel(gMasterEngineLevel * (vol * 14), 14);
     }
     else
     {
-        volume = (gMasterSFXLevel * (vol * 39)) >> 14;
+        volume = VoiceLevel(gMasterSFXLevel * (vol * 39), 14);
     }
     playopts.vol = (char)volume;
     playopts.patnum = patchNum == 99 ? 1 : patchNum;
@@ -1222,31 +1231,31 @@ sint32 AudioCmn::PlaySFX(sint32 sndPlayer, sint32 iSFXnum, sint32 iFreqIn, sint3
                 sint32 volume;
                 if (iSFXnum == 125)
                 {
-                    volume = (gMasterSFXLevel * iAmp) >> 7;
+                    volume = VoiceLevel(gMasterSFXLevel * iAmp, 7);
                 }
                 else if (PatchBank == gSndBnk[2].bnkID)
                 {
-                    volume = (gMasterAmbientLevel * (iAmp * 39)) >> 14;
+                    volume = VoiceLevel(gMasterAmbientLevel * (iAmp * 39), 14);
                 }
                 else if (PatchBank == gSndBnk[5].bnkID)
                 {
-                    volume = (gMasterAmbientLevel * (iAmp * 130)) >> 14;
+                    volume = VoiceLevel(gMasterAmbientLevel * (iAmp * 130), 14);
                 }
                 else if (iSFXnum == 99)
                 {
-                    volume = (gMasterAmbientLevel * (iAmp * 39)) >> 14;
+                    volume = VoiceLevel(gMasterAmbientLevel * (iAmp * 39), 14);
                 }
                 else if (iSFXnum == 3 && (PatchBank == gSndBnk[0].bnkID || PatchBank == gSndBnk[2].bnkID))
                 {
-                    volume = (gMasterSFXLevel * (iAmp * 127)) >> 14;
+                    volume = VoiceLevel(gMasterSFXLevel * (iAmp * 127), 14);
                 }
                 else if (iSFXnum == 0)
                 {
-                    volume = (gMasterEngineLevel * (iAmp * 14)) >> 14;
+                    volume = VoiceLevel(gMasterEngineLevel * (iAmp * 14), 14);
                 }
                 else
                 {
-                    volume = (gMasterSFXLevel * (iAmp * 39)) >> 14;
+                    volume = VoiceLevel(gMasterSFXLevel * (iAmp * 39), 14);
                 }
                 SNDvol(iPartial, volume);
                 if (Audio::direct3davail != 0)
@@ -1469,7 +1478,7 @@ void AudioCmn::SoundCar(Car::tObj *car, sint32 dst, sint32 iFreqIn, sint32 doppl
         abort();
     sint32 esp = dividend / divisor;
     sint32 gas = car->revLimit != 0 ? 127 : CurCarGasLevel >> 1;
-    sint32 engineVolume = (gMasterEngineLevel * (loadAmp * 14)) >> 14;
+    sint32 engineVolume = VoiceLevel(gMasterEngineLevel * (loadAmp * 14), 14);
     AudioEng::Set(car->carIndex, engineVolume, esp, gas, cam, doppler, azimuth, cardir);
 }
 
@@ -1580,7 +1589,7 @@ void AudioCmn::PlayFESFXVol(sint32 SFXnum, sint32 vol)
     FUNCTION_MARKER(0x80079624, "NFS4.EXE");
     SNDPLAYOPTS playopts;
     SNDplaysetdef(&playopts);
-    sint32 volume = (gMasterSFXLevel * (vol * 120)) >> 14;
+    sint32 volume = VoiceLevel(gMasterSFXLevel * (vol * 120), 14);
     playopts.patnum = SFXnum;
     playopts.use3dpos = 0;
     playopts.bend = 64;
@@ -1628,18 +1637,8 @@ void AudioCmn::UnPause(void)
 {
     FUNCTION_MARKER(0x80079C18, "NFS4.EXE");
     SNDmastervol(127);
-    sint32 level = gMasterMusicLevel;
-    sint32 curve = level;
-    if (level >= 86)
-    {
-        sint32 scaled = ((level - 85) * 7);
-        curve = scaled / 2 + 85;
-    }
-    sint32 volume = (curve * 70) >> 7;
     AudioMus::SetPaused(false);
-    AudioMus::Volume(volume);
-    GameSetup::gData.userSetting.sfxLevel = gMasterSFXLevel;
-    GameSetup::gData.userSetting.musicLevel = gMasterMusicLevel;
+    AudioMus::Volume(MusicLevel(gMasterMusicLevel));
 }
 
 void AudioCmn::UnPauseAndQuit(void)
@@ -1659,8 +1658,6 @@ void AudioCmn::UnPauseAndQuit(void)
             gaChannel[i].SFXnum = -1;
         }
     }
-    GameSetup::gData.userSetting.sfxLevel = gMasterSFXLevel;
-    GameSetup::gData.userSetting.musicLevel = gMasterMusicLevel;
     if (fReverbOn != 0)
         ReverbOff();
     for (sint32 i = 0; i < 128; ++i)
@@ -1690,8 +1687,6 @@ void AudioCmn::UnPauseAndRestart(void)
         SNDmastervol(i);
     if (fReverbOn != 0)
         ReverbOff();
-    GameSetup::gData.userSetting.sfxLevel = gMasterSFXLevel;
-    GameSetup::gData.userSetting.musicLevel = gMasterMusicLevel;
     Init();
 }
 

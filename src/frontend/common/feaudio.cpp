@@ -9,6 +9,7 @@
 #include "game/common/audiomus.h"
 #include "game/common/nfs3.h"
 #include "game/common/paths.h"
+#include "game/psx/audio.h"
 #include "lib/psx/getm.h"
 #include "lib/psx/nullfunc.h"
 
@@ -45,14 +46,15 @@ static char xport_allLanguages_string_4[] = "zItal";
 static char xport_allLanguages_string_5[] = "zSwed";
 char *allLanguages[6] = { xport_allLanguages_string_0, xport_allLanguages_string_1, xport_allLanguages_string_2, xport_allLanguages_string_3, xport_allLanguages_string_4, xport_allLanguages_string_5 };
 
-void FeAudio::ApplyVolumes(void)
+void FeAudio::ApplySettings(void)
 {
+    Audio::SetOutputMode((uint8)frontEnd.audioMode);
     gMasterMusicLevel = (uint8)frontEnd.musicVolume;
     gMasterSFXLevel = (uint8)frontEnd.sfxVolume;
     gMasterFENarrationLevel = (uint8)frontEnd.narrationVolume;
     gMasterEngineLevel = (uint8)frontEnd.engineVolume;
     gMasterAmbientLevel = (uint8)frontEnd.ambientVolume;
-    AudioMus::Volume((gMasterMusicLevel * 35) >> 6);
+    AudioMus::Volume(AudioCmn::MusicLevel(gMasterMusicLevel));
 }
 
 static void StopCommentary(bool restoreMusic)
@@ -69,7 +71,7 @@ static void StopCommentary(bool restoreMusic)
         cSNDbankremove(ginfo.nHandle, 0);
     }
     if (restoreMusic)
-        AudioMus::Volume((gMasterMusicLevel * 70) >> 7);
+        AudioMus::Volume(AudioCmn::MusicLevel(gMasterMusicLevel));
     if (ginfo.sSpeechData != 0)
     {
         purgememadr(ginfo.sSpeechData);
@@ -210,7 +212,7 @@ void FeAudio::systemtask(sint32 x)
 sint16 FeAudio::AsyncPlayCommentary(char *name)
 {
     FUNCTION_MARKER(0x80015BCC, "FRONT.BIN");
-    commentaryActualLevel = (gMasterFENarrationLevel * 110) >> 7;
+    commentaryActualLevel = AudioCmn::VoiceLevel(gMasterFENarrationLevel * 110, 7);
     if (commentaryActualLevel > 90)
         commentaryActualLevel = 90;
     strncpy(ginfo.name, name, 4);
@@ -226,7 +228,7 @@ sint16 FeAudio::AsyncPlayCommentary(char *name)
     gCurrentVIV = (char)0xFF;
     ginfo.multiplay = (uint8)*name != 'c' ? 1 : 0;
     if (StartLoadPatch(&ginfo) != 0)
-        AudioMus::Volume((gMasterMusicLevel * 35) >> 7);
+        AudioMus::Volume(AudioCmn::VoiceLevel(gMasterMusicLevel * 35, 7));
     return 1;
 }
 

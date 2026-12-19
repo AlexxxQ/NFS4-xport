@@ -1118,7 +1118,17 @@ void R3DCar::UpdateCarState(Car::tObj *carObj)
             }
         }
     }
-    if (carObj->control.desiredBrakeLevel != 0 && carObj->control.hanno == 0)
+    bool braking = carObj->control.desiredBrakeLevel != 0 && carObj->control.hanno == 0;
+    if (braking && (carObj->carFlags & 0x10) != 0 && (carObj->render.brakeLight & 1) == 0)
+    {
+        // Traffic makes single-step corrections at cruising speed (+4 then -1 per AI step)
+        // Light immediately for a lower target, otherwise require sustained braking
+        const sint32 speedError = carObj->direction * (carObj->currentSpeed - carObj->desiredSpeed);
+        braking = carObj->pullOver != 0 || carObj->desiredSpeed == 0 ||
+            carObj->direction != carObj->desiredDirection || speedError > 0x4000 ||
+            (uint8)carObj->control.brakeLevel >= 8;
+    }
+    if (braking)
         carObj->render.brakeLight = (sint16)((uint16)carObj->render.brakeLight | 1);
     else
         carObj->render.brakeLight = (sint16)((uint16)carObj->render.brakeLight & 0xFE);
@@ -1161,7 +1171,7 @@ bool R3DCar::CompensateExteriorMirror(sint32 carType)
     return InMenu == 0 && carType == 1 && GameSetup::gData.mirrorTrack != 0;
 }
 
-sint32 R3DCar::PrepareRenderParts(Car::tObj *carObj, DRender::tView *Vi, sint32 detail, sint32 inside, matrixtdef *matrices, coorddef *positions, char *visible, bool fullDetail, const Transformer::zScene *scene, matrixtdef *frontSteering)
+sint32 R3DCar::PrepareRenderParts(Car::tObj *carObj, DRender::tView *Vi, sint32 detail, sint32 inside, matrixtdef *matrices, coorddef *positions, char *visible, bool fullDetail, const Transformer::zScene *scene, matrixtdef *frontSteering, bool *trackLamp)
 {
     sint32 rideHeight = carObj->render.rideHeight;
     sint32 carType = carObj->render.currentCarType;
@@ -1258,6 +1268,10 @@ sint32 R3DCar::PrepareRenderParts(Car::tObj *carObj, DRender::tView *Vi, sint32 
     for (sint32 i = 0; i < 57; ++i)
     {
         sint32 code = (sint8)ObjectInfo[i][detailIndex];
+        // HD interpolation needs both samples when a rear flare switches on.
+        // Keep visibility and the original draw order independent of pose capture.
+        if (trackLamp != 0)
+            trackLamp[i] = carType < 28 && (code == 18 || code == 21);
         if (carType < 28)
         {
             bool signals = (carObj->render.signalLight[0] & 0x80) != 0 || (carObj->render.signalLight[1] & 0x80) != 0;
@@ -1372,7 +1386,7 @@ sint32 R3DCar::PrepareRenderParts(Car::tObj *carObj, DRender::tView *Vi, sint32 
     for (sint32 i = 0; i < 57; ++i)
     {
         Transformer::zObj *obj = scene->obj[i];
-        if (obj->numFacet == 0 || visible[i] == 0)
+        if (obj->numFacet == 0 || (visible[i] == 0 && !(trackLamp && trackLamp[i])))
             continue;
         sint32 suspensionOffset;
         if (i < 47)

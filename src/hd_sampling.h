@@ -50,33 +50,43 @@ inline bool hd_car_body_exact_uv(sint32 part, sint32 texture)
 
 enum { HD_CAR_BODY_EXACT_UV = 1024 };
 
+// Rear lamps use their edited atlas coordinates for both the base and first overlay
+inline bool hd_rear_lamp_uv(sint32 base, sint32 texture, sint32 mode, bool precise)
+{
+    return precise && mode == 8 && (base == 24 || base == 25 || base == 28) &&
+        (texture == base || texture == base + 6);
+}
+
+#define HD_REAR_LAMP_UV_GLSL \
+    "bool rearLampUV=(aTex.w&32768u)!=0u&&mode==8u&&(aTex.x==24u||aTex.x==25u||aTex.x==28u)" \
+    "&&(index==aTex.x||index==aTex.x+6u);"
+
 #define HD_CAR_BODY_UV_GLSL \
     "bool hdCarBodyUV(uvec4 tex,uint overlay){return (tex.w&32768u)!=0u&&(tex.z&1024u)!=0u&&overlay==0u;}\n"
 
-// Material 4 shares its atlas with body panels that need the stock stripe CLUT.
-enum { HD_CAR_ATLAS_GLASS_ONLY = 16 };
-
-inline bool hd_z3_wheel_upgrade(sint32 carType, sint32 texture, uint32 upgrades)
-{
-    return carType == 1 && (upgrades & 2) != 0 && (texture == 19 || texture == 22 || texture == 23);
-}
-
-inline bool hd_z3_uses_stripe_palette(sint32 carType, sint32 texture, uint32 upgrades)
-{
-    // Level 2 selects the second set of CLUT rows for these body panels
-    return carType == 1 && (upgrades & 1) != 0 &&
-           (texture == 0 || texture == 3 || texture == 4 ||
-            texture == 5 || texture == 8 || texture == 9 || texture == 10);
-}
-
-// Keep the HD detail even when edited UVs no longer match the PS1 gold pixels
-#define HD_WHEEL_UPGRADE_GLSL \
-    "vec3 hdWheelUpgrade(vec3 hd,vec3 palette){vec3 luma=vec3(0.2126,0.7152,0.0722);" \
-    "float gold=min(palette.r,palette.g)-palette.b;float originalMask=smoothstep(0.025,0.12,gold);" \
-    "float brightness=dot(hd,luma);float metalMask=smoothstep(0.09,0.28,brightness);" \
-    "vec3 goldTint=mix(vec3(1.0,0.70,0.16),palette,originalMask);" \
-    "vec3 recolored=clamp(brightness*goldTint/max(dot(goldTint,luma),0.001),0.0,1.0);" \
-    "return mix(hd,recolored,max(originalMask,metalMask));}\n"
+// Read the original 4-bit indices even when the replacement atlas uses new UVs
+#define HD_CAR_UPGRADE_GLSL \
+    "vec4 hdUpgradeTap(ivec2 pixel,uvec2 tex,uint mask){" \
+    "uvec2 uv=uvec2(pixel)&255u;uint page=tex.y;" \
+    "uint packedUV=vidPsxWord(ivec2((page&15u)*64u+(uv.x>>2),((page>>4)&1u)*256u+uv.y));" \
+    "uint index=(packedUV>>((uv.x&3u)*4u))&15u;if((mask&(1u<<index))==0u)return vec4(0.0);" \
+    "uint word=vidPsxWord(ivec2((tex.x&63u)*16u+index,tex.x>>6));return vidPsxColor(word,0u,false);}\n" \
+    "vec3 hdCarUpgrade(vec3 hd,vec2 uv,ivec2 pixel,uvec4 tex,ivec4 region){" \
+    "uint data=tex.w>>16;if(data==0u)return hd;" \
+    "if((tex.w&32u)!=0u){" \
+    "vec3 luma=vec3(0.2126,0.7152,0.0722);float brightness=dot(hd,luma);" \
+    "vec3 tint=vidPsxColor(data,0u,false).rgb;" \
+    "vec3 metal=clamp(brightness*tint/max(dot(tint,luma),0.001),0.0,1.0);" \
+    "return mix(hd,metal,smoothstep(0.09,0.28,brightness));}" \
+    "if(((tex.y>>7)&3u)!=0u)return hd;vec4 paint;" \
+    "if(region.z>0&&region.w>0){" \
+    "vec2 p=uv-vec2(region.xy)-0.5;ivec2 base=ivec2(floor(p));vec2 f=fract(p);" \
+    "vec4 a=hdUpgradeTap(VID_PSX_ADDRESS(base,region,0u),tex.xy,data);" \
+    "vec4 b=hdUpgradeTap(VID_PSX_ADDRESS(base+ivec2(1,0),region,0u),tex.xy,data);" \
+    "vec4 c=hdUpgradeTap(VID_PSX_ADDRESS(base+ivec2(0,1),region,0u),tex.xy,data);" \
+    "vec4 d=hdUpgradeTap(VID_PSX_ADDRESS(base+ivec2(1,1),region,0u),tex.xy,data);" \
+    "paint=mix(mix(a,b,f.x),mix(c,d,f.x),f.y);}else paint=hdUpgradeTap(pixel,tex.xy,data);" \
+    "return hd*(1.0-paint.a)+paint.rgb;}\n"
 
 #define HD_VRAM_WORD_GLSL "uint vidPsxWord(ivec2 address){uvec4 v=uvec4(round(texelFetch(uTex,address,0)*vec4(31.0,31.0,31.0,1.0)));return (v.r<<11)|(v.g<<6)|(v.b<<1)|v.a;}\n"
 

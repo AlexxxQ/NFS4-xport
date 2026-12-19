@@ -1095,6 +1095,7 @@ struct HdCarPartPose
     HdPose previous;
     HdPose current;
     uint8 visible;
+    bool trackedLamp;
     bool mirrored;
     sint16 orderOffset;
 };
@@ -1291,6 +1292,7 @@ static HdCarAtlas carAtlas;
 static uint16 carAtlasMapping[54];
 struct HdCarTextureCacheEntry
 {
+    HdCarUpgrades upgrades;
     HdCarAtlasPage pages[6];
     uint8 textureSource[51];
     uint8 textureColor[51];
@@ -1743,6 +1745,97 @@ bool hd_car_atlas_has_alpha(const HdCarAtlasPage &page, const float uv[3][2])
     return false;
 }
 
+#if defined(_WIN32)
+// A car PSH stores eight stock rows followed by eight upgrade rows
+static const uint8 *hd_car_palette(const uint8 *psh, uint32 size, const char *name)
+{
+    if (size < 16 || memcmp(psh, "SHPP", 4) != 0)
+        return 0;
+    uint32 count;
+    memcpy(&count, psh + 8, 4);
+    if (count > (size - 16) / 8)
+        return 0;
+    for (uint32 i = 0; i < count; ++i)
+    {
+        const uint8 *entry = psh + 16 + i * 8;
+        if (memcmp(entry, name, 4) != 0)
+            continue;
+        uint32 offset;
+        memcpy(&offset, entry + 4, 4);
+        if (offset > size || size - offset < 40 + 512)
+            return 0;
+        const uint8 *shape = psh + offset;
+        if (shape[0] != 65 || shape[1] != 24 || shape[24] != 35 || shape[28] != 0 || shape[29] != 1)
+            return 0;
+        return shape + 40;
+    }
+    return 0;
+}
+
+static void hd_car_read_upgrades(HdCarUpgrades &result, char *archive, sint32 size, const char *root, sint32 variant)
+{
+    for (sint32 bank = 0; bank < 3; ++bank)
+    {
+        char member[64];
+        const char *suffix = bank == 0 ? "l" : bank == 1 ? "d" : variant == 1 ? "h" : "";
+        sprintf(member, "%s%s.psh", root, suffix);
+        sint32 offset = 0, length = 0;
+        if (!locatebigentry(archive, member, 0, &offset, &length) ||
+            offset < 0 || length <= 0 || offset > size - length)
+            continue;
+        const bool wheels = bank == 2;
+        for (sint32 texture = wheels ? 19 : 0; texture < (wheels ? 20 : 19); ++texture)
+        {
+            const sint32 share = CarIO::textureName[texture].palShare;
+            const char *name = CarIO::textureName[share ? share - 1 : texture].pal;
+            const uint8 *rows = hd_car_palette((const uint8 *)archive + offset, length, name);
+            if (!rows)
+                continue;
+            for (sint32 paint = 0; paint < 8; ++paint)
+            {
+                uint16 normal[16], tuned[16], mask = 0;
+                memcpy(normal, rows + paint * 32, 32);
+                memcpy(tuned, rows + (paint + 8) * 32, 32);
+                uint32 red = 0, green = 0, blue = 0, samples = 0;
+                for (sint32 i = 0; i < 16; ++i)
+                {
+                    if (normal[i] == tuned[i] || tuned[i] == 0)
+                        continue;
+                    mask |= (uint16)(1u << i);
+                    if (wheels)
+                    {
+                        red += tuned[i] & 31;
+                        green += (tuned[i] >> 5) & 31;
+                        blue += (tuned[i] >> 10) & 31;
+                        ++samples;
+                    }
+                }
+                if (!wheels)
+                    result.body[bank * 8 + paint][texture] = mask;
+                else if (samples)
+                    result.rims[paint] = (uint16)((red / samples) | ((green / samples) << 5) | ((blue / samples) << 10));
+            }
+        }
+    }
+}
+#endif
+
+// The second overlay channel carries either a body index mask or a wheel tint
+uint16 hd_car_upgrade(const HdCarAtlasPage *page, sint32 texture, sint32 paint, uint32 upgrades)
+{
+    if (!page || !page->upgrades || paint < 0 || paint >= 16 || texture < 0)
+        return 0;
+    if (texture < 19)
+        return (upgrades & 1) ? page->upgrades->body[paint][texture] : 0;
+    if ((upgrades & 2) && (texture == 19 || texture == 22 || texture == 23))
+    {
+        // Retain the gold HD rim treatment when both stock palette banks are identical
+        uint16 tint = page->upgrades->rims[paint & 7];
+        return tint ? tint : (31 | (22 << 5) | (5 << 10));
+    }
+    return 0;
+}
+
 static void hd_car_load_embedded_png(sint32 type, sint32 country, sint32 variant)
 {
 #if defined(_WIN32)
@@ -1786,6 +1879,8 @@ static void hd_car_load_embedded_png(sint32 type, sint32 country, sint32 variant
         memcpy(cache->textureSource, archive + mapOffset, sizeof(cache->textureSource));
     if (mapEntry != 0 && mapSize >= (sint32)(sizeof(cache->textureSource) + sizeof(cache->textureColor)))
         memcpy(cache->textureColor, archive + mapOffset + sizeof(cache->textureSource), sizeof(cache->textureColor));
+    if (type < 28 && mapEntry && mapSize >= 51)
+        hd_car_read_upgrades(cache->upgrades, archive, archiveSize, root, variant);
     static const char suffix[6] = {'h', 'i', 'l', 'd', 'g', 0};
     for (sint32 page = 0; page < 6; ++page)
     {
@@ -1803,6 +1898,8 @@ static void hd_car_load_embedded_png(sint32 type, sint32 country, sint32 variant
         char *pngEntry = locatebigentry(archive, member, 0, &pngOffset, &pngSize);
         if (pngEntry != 0 && pngSize > 0)
             hd_car_decode_png((const uint8 *)(archive + pngOffset), pngSize, cache->pages[page]);
+        if (type < 28)
+            cache->pages[page].upgrades = &cache->upgrades;
         if (cache->pages[page].pixels == 0)
             for (sint32 texture = 0; texture < 51; ++texture)
                 if (cache->textureSource[texture] == page)
@@ -2084,11 +2181,12 @@ void hd_capture_cars(void)
             matrixtdef matrices[57] = {0};
             coorddef positions[57] = {0};
             char visible[57] = {0};
+            bool trackLamp[57] = {0};
             matrixtdef frontSteering = {0};
             bool captureFrontSteering = steerFrontShadows && variant == 0;
             if (variant != 3 || ((model->inside & 1) != 0 && type < 28))
                 R3DCar::PrepareRenderParts(car, &origin, variant, model->inside, matrices, positions, visible, !model->mediumOnly, scene,
-                                           captureFrontSteering ? &frontSteering : 0);
+                                           captureFrontSteering ? &frontSteering : 0, trackLamp);
             if (captureFrontSteering)
             {
                 model->previousFrontSteering = model->currentFrontSteering;
@@ -2102,15 +2200,17 @@ void hd_capture_cars(void)
                 HdCarPart *part = model->parts + index;
                 HdCarPartPose *pose = part->poses + variant;
                 const Transformer::zObj *object = scene->obj[index];
-                bool reset = carReset || variantReset || !wasActive || !previous.cars[slot].active || part->object != object || pose->visible == 0;
+                bool reset = carReset || variantReset || !wasActive || !previous.cars[slot].active || part->object != object ||
+                    (pose->visible == 0 && !pose->trackedLamp);
                 if (part->object != object)
                     model->dirty = true;
                 if (variant == 3)
                     part->object = object;
                 pose->previous = pose->current;
+                pose->trackedLamp = trackLamp[index];
                 pose->visible = (uint8)visible[index];
                 pose->orderOffset = (sint16)R3DCar::ReadRenderOrderOffset(car, index, variant, visible[index]);
-                if (object == 0 || object->numFacet == 0 || pose->visible == 0)
+                if (object == 0 || object->numFacet == 0 || (pose->visible == 0 && !pose->trackedLamp))
                     continue;
                 hd_position(positions + index, &pose->current.position);
                 bool mirrored = hd_car_part_rotation(matrices + index, &pose->current.rotation);
@@ -4703,24 +4803,27 @@ static const char carVertex[] = "layout(location=0) in vec4 aPos; layout(locatio
                                 "if(which==0u&&mode==0u){uvec4 uv=meta(192u);if((aTex.z&2u)!=0u){if((aTex.y&1u)==0u||uDraw[6].w>0.5)offset=vec2(uv.xy); }\n"
                                 "else if((info.z&127u)!=0u)offset=(info.z&2u)!=0u?vec2(settings.xy):vec2(uv.zw); }\n"
                                 "bool uv16=(aTex.w&32768u)!=0u&&mode==0u&&which==0u;"
-                                "bool signalUV=(aTex.w&32768u)!=0u&&mode==8u&&aTex.x==28u&&(index==28u||index==34u)&&meta(135u).x==6u&&meta(135u).z!=88u;"
+                                HD_REAR_LAMP_UV_GLSL
                                 "bool frontLightUV=(aTex.w&32768u)!=0u&&partTransform==22u&&index==38u&&mode==8u&&(aTex.y&1u)==0u;"
                                 "bool wheelShadowUV=(aTex.w&32768u)!=0u&&(partTransform==5u||partTransform==57u||partTransform==58u)&&index==32u&&mode==8u&&(aTex.y&1u)!=0u;"
                                 "bool hdGlass=(aTex.z&256u)!=0u&&which==0u;bool hdArch=(aTex.z&512u)!=0u&&which==0u;"
-                                "vCarUV16=uv16||signalUV||frontLightUV||wheelShadowUV||hdCarBodyUV(aTex,which)||((hdGlass||hdArch)&&(aTex.w&32768u)!=0u)||(housingUV&&index==29u)?1u:0u;vec2 hdOffset=offset;if(signalUV&&hdOffset.y>=128.0)hdOffset.y-=256.0;"
+                                "vCarUV16=uv16||rearLampUV||frontLightUV||wheelShadowUV||hdCarBodyUV(aTex,which)||((hdGlass||hdArch)&&(aTex.w&32768u)!=0u)||(housingUV&&index==29u)?1u:0u;vec2 hdOffset=offset;if(rearLampUV&&hdOffset.y>=128.0)hdOffset.y-=256.0;"
                                 "vHDUV=(vCarUV16!=0u)?(aUV+hdOffset)/256.0:vec2(0.0);"
                                 "vUV=uv16?mod(aUV*(255.0/256.0)+offset,256.0)+vec2(0.5):vec2(uvec2(((aTex.w&32768u)!=0u?round(aUV*(255.0/256.0)):aUV)+offset)&uvec2(255u))+vec2(0.5);vColor=vec4(mode==8u&&(flags&128u)!=0u?vec3(128.0/255.0):uDraw[5].rgb,1.0);\n"
                                 "uint semi=mode==0u?(aTex.z&2u)!=0u?aTex.y&1u:0u:(mode&8u)!=0u?aTex.y&1u:0u;\n"
                                 "if(uDraw[6].w>0.5&&mode==0u)semi=0u;vReflective=(aTex.z&1u)!=0u&&(info.z&3u)==0u?1.0:0.0;vLocalNormal=localNormal;vEnvironmentNormal=aN.xyz;vCarFlags=uvec3(mode,flags,aTex.y);\n"
-                                "vDepth=c.z;vFog=vec2(0.0);vAtmospherePosition=c;vCarTex=uvec4(info.xy,semi,index<settings.z?1u:0u);uint hdPage=info.w&7u;if(hdPage>0u&&hdPage<=6u&&((info.w&16u)==0u||hdGlass))vCarTex.w|=2u|(hdPage<<2)|(info.w&0xff20u)|(wheelShadowUV?64u:0u);vRegion=index<settings.z?ivec4(meta(198u+index)):ivec4(0);\n"
+                                "vDepth=c.z;vFog=vec2(0.0);vAtmospherePosition=c;vCarTex=uvec4(info.xy,semi,index<settings.z?1u:0u);uint hdPage=info.w&7u;if(hdPage>0u&&hdPage<=6u){vCarTex.w|=2u|(hdPage<<2)|(info.w&0xff00u)|(wheelShadowUV?64u:0u);if(index!=4u||(aTex.y&1u)==0u)vCarTex.w|=(meta(141u+index).y<<16)|(index>=19u?32u:0u);}vRegion=index<settings.z?ivec4(meta(198u+index)):ivec4(0);\n"
                                 "if(uDraw[6].x>2.5){uvec4 map=meta(197u);vUV=aUV+vec2(0.5);vColor=aColor/255.0;vCarTex=uvec4(map.xy,2u,1u); }\n"
-                                "float decal=uDraw[6].w>0.5?0.0:max(aExtra.w,(info.z&3u)!=0u?0.25:0.0);float biased=max(c.z-decal,0.0001);"
+                                "float decal=uDraw[6].w>0.5?0.0:max(aExtra.w,(info.z&3u)!=0u?0.25:0.0);"
+                                // An active HD lamp must win over the overlapping inactive lens.
+                                "if(rearLampUV&&which==1u&&hdPage>0u&&hdPage<=6u&&uDraw[6].w<=0.5)decal+=4.0;"
+                                "float biased=max(c.z-decal,0.0001);"
                                 "float clipZ=decal>0.0?(biased*uDraw[3].z+uDraw[3].w)*c.z/biased:c.z*uDraw[3].z+uDraw[3].w;"
                                 "gl_Position=vec4(c.x*uDraw[3].x,c.y*uDraw[3].y,clipZ,c.z);hdLightingVertex(p.xyz); }\n";
 
 #define HD_CAR_FRAGMENT_GLSL(environment) \
     "flat in uvec4 vCarTex;flat in ivec4 vRegion;flat in uvec3 vCarFlags;flat in uint vCarUV16;in vec2 vHDUV;smooth in vec3 vEnvironmentNormal;uvec2 carWindow,carOrigin;\n" \
-    "#define vWindow carWindow\n#define vWindowOrigin carOrigin\n" HD_BOUNDED_WINDOW_GLSL VID_PSX_SAMPLING_GLSL HD_VRAM_WORD_GLSL HD_PSX_COLOR_GLSL HD_PSX_PREMULTIPLIED_GLSL "uniform vec4 uDraw[32];uniform highp usampler2D uAux0;uniform highp sampler2DArray uAux4;in vec3 vAtmospherePosition;\n" HD_FOG_BODY_GLSL HD_LIGHTING_FRAGMENT_GLSL HD_CAR_SUN_GLSL HD_WHEEL_UPGRADE_GLSL HD_CAR_ATLAS_GLSL environment "uvec4 hdCarMeta(uint id){return texelFetch(uAux0,ivec2(int(id),int(uDraw[4].w)),0);}\n" \
+    "#define vWindow carWindow\n#define vWindowOrigin carOrigin\n" HD_BOUNDED_WINDOW_GLSL VID_PSX_SAMPLING_GLSL HD_VRAM_WORD_GLSL HD_PSX_COLOR_GLSL HD_PSX_PREMULTIPLIED_GLSL "uniform vec4 uDraw[32];uniform highp usampler2D uAux0;uniform highp sampler2DArray uAux4;in vec3 vAtmospherePosition;\n" HD_FOG_BODY_GLSL HD_LIGHTING_FRAGMENT_GLSL HD_CAR_SUN_GLSL HD_CAR_UPGRADE_GLSL HD_CAR_ATLAS_GLSL environment "uvec4 hdCarMeta(uint id){return texelFetch(uAux0,ivec2(int(id),int(uDraw[4].w)),0);}\n" \
     "void main(){carWindow=uvec2(0u);carOrigin=uvec2(0u);uvec4 tex=vCarTex;bool premul=uParams[1].y>0.5;uint blend=(tex.y>>5)&3u;bool additive=premul&&blend!=0u;if(!additive)hdLightingPrepareNormal(hdCarNormal(),true);vec2 uv=vUV;vec3 tint=vColor.rgb;ivec4 region=vRegion;\n" \
     "if(uDraw[6].x>0.5){uint pass=uint(uDraw[6].x);region=ivec4(hdCarMeta(249u+pass-1u));if(pass<=2u){" \
     "if((tex.w&2u)!=0u&&hdCarAtlasSample(vUV,vHDUV,vCarUV16!=0u,vRegion,tex.w).a<0.999)discard;" \
@@ -4737,7 +4840,7 @@ static const char carVertex[] = "layout(location=0) in vec4 aPos; layout(locatio
     "if((tex.w&64u)!=0u){float opacity=hdCarAtlasSample(vUV,vHDUV,true,vRegion,tex.w).a;" \
     "if(opacity<=0.0)discard;outColor=vec4(vec3(opacity*(1.0-hdFogAmount())),1.0);return;}\n" \
     "uvec2 pixel=uvec2(ivec2(floor(uv)));pixel=(pixel&(~carWindow))|(carOrigin&carWindow);uint word=vidPsxDecode(tex.y,tex.x,ivec2(pixel));bool integrated=uParams[1].z>0.5&&semi&&blend==0u;if(integrated)stp=(word&32768u)!=0u?2u:1u;\n" \
-    "vec4 c=hdPsxColor(uv,tex.y,tex.x,region,stp,word);if((tex.w&2u)!=0u){vec3 palette=c.rgb;c=hdCarAtlasSample(uv,vHDUV,vCarUV16!=0u,region,tex.w);if((tex.w&32u)!=0u)c.rgb=hdWheelUpgrade(c.rgb,palette);}\n" \
+    "vec4 c=hdPsxColor(uv,tex.y,tex.x,region,stp,word);if((tex.w&2u)!=0u){c=hdCarAtlasSample(uv,vHDUV,vCarUV16!=0u,region,tex.w);c.rgb=hdCarUpgrade(c.rgb,uv,ivec2(pixel),tex,region);}\n" \
     "if(c.a==0.0||(atlasAlpha&&(atlasAlphaPass==(c.a>=0.999))))discard;\n" \
     "vec3 lit=hdCarSun(hdCarEnvironment(hdLighting(clamp(c.rgb*tint*(255.0/128.0),0.0,1.0),c.rgb)));outColor=atlasAlphaPass?vec4(hdFog(lit),c.a):integrated?hdPsxPremultiplied(hdFog(lit),0u,(word&32768u)!=0u):premul?hdPsxPremultiplied(additive?lit*(1.0-hdFogAmount()):hdFog(lit),blend,true):vec4(hdFog(lit),uParams[0].y); }\n"
 
@@ -5324,10 +5427,9 @@ static void hd_car_upload(void)
                 ? (uint16)car->source->render.colorIndex : 255;
             row[index * 4 + 3] = source < 6 && car->highResPages[source] != 0 && (color >= 16 || color == carColor)
                 ? (uint16)((source + 1) | carAtlasMapping[slot * 6 + source]) : 0;
-            if (row[index * 4 + 3] != 0 && car->source != 0 && hd_z3_uses_stripe_palette(car->type, index, car->source->render.upgradeFlags))
-                row[index * 4 + 3] = index == 4 ? (uint16)(row[index * 4 + 3] | HD_CAR_ATLAS_GLASS_ONLY) : 0;
-            if (row[index * 4 + 3] != 0 && car->source != 0 && hd_z3_wheel_upgrade(car->type, index, car->source->render.upgradeFlags))
-                row[index * 4 + 3] |= 32;
+            if (row[index * 4 + 3] != 0 && car->source)
+                row[(141 + index) * 4 + 1] = hd_car_upgrade(car->highResPages[source], index,
+                    carColor, car->source->render.upgradeFlags);
             HdTextureRegion region = {0};
             if (((hd_texture_filtering_enabled & HD_FILTER_CAR) != 0 || car->highResReady) && hd_texture_region(car->pixmaps + index, &region))
                 ++hd_car_filter_regions;
@@ -5577,13 +5679,12 @@ static uint8 hd_car_facet_coverage(const Draw::tPixMap *pixmap, const Transforme
     return coverage;
 }
 
-static const HdCarAtlasPage *hd_car_surface_page(const HdCarModel *car, sint32 texture, bool glass = false)
+static const HdCarAtlasPage *hd_car_surface_page(const HdCarModel *car, sint32 texture)
 {
     const uint8 page = car->highResSource[texture];
     const uint8 paint = car->highResColor[texture];
     return page < 6 && car->highResPages[page] != 0
         && (paint >= 16 || (car->source != 0 && paint == car->source->render.colorIndex))
-        && (car->source == 0 || (glass && texture == 4) || !hd_z3_uses_stripe_palette(car->type, texture, car->source->render.upgradeFlags))
         ? car->highResPages[page] : 0;
 }
 
@@ -5647,16 +5748,15 @@ static bool hd_car_surface(const HdCarModel *car, sint32 part, const Transformer
         }
     }
     const bool wheelShadow = part == 5 && texture == 32 && mode == 8 && (flags & 1) != 0 && preciseUV;
-    const bool relocatedSignal = car->type == 1 && mode == 8 && facet->textureIndex == 28
-        && (texture == 28 || texture == 34) && car->overlayMaps[28 * 3].v != 88;
+    const bool rearLamp = hd_rear_lamp_uv(facet->textureIndex, texture, mode, preciseUV);
     const bool frontLightDecal = part == 22 && texture == 38 && mode == 8 && (flags & 1) == 0 && preciseUV;
     const bool bumperDetail = (part == 12 || part == 13) && texture == 38
         && mode == 0 && (flags & 1) == 0 && preciseUV;
     const bool hdGlass = which == 0 && hd_car_glass_facet(part, texture, flags);
     const bool hdArch = which == 0 && hd_car_arch_cutout(car->type, part, texture);
     const bool hdBumper = (part == 12 || part == 13) && (texture == 17 || texture == 37) && mode == 0;
-    const HdCarAtlasPage *atlas = hd_car_surface_page(car, texture, hdGlass);
-    const bool useHdCoverage = atlas != 0 && (hdGlass || hdBumper || hdArch || wheelShadow || relocatedSignal ||
+    const HdCarAtlasPage *atlas = hd_car_surface_page(car, texture);
+    const bool useHdCoverage = atlas != 0 && (hdGlass || hdBumper || hdArch || wheelShadow || rearLamp ||
         frontLightDecal || (housing && texture == 29) || bumperDetail);
     // Preserve the existing caster coverage and the subtractive wheel-shadow pass.
     uint8 coverage = useHdCoverage ? (wheelShadow ? 2 : 1)

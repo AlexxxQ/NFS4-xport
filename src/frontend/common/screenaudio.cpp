@@ -3,7 +3,6 @@
 #include "xport.h"
 #include "hd_ui.h"
 #include "eaclib/psx/eaclib.h"
-#include "eaclib/psx/ssysinit.h"
 #include "frontend/common/feaudio.h"
 #include "frontend/common/fefades.h"
 #include "frontend/common/femenudefs.h"
@@ -14,7 +13,6 @@
 #include "game/common/audiocmn.h"
 #include "game/common/nfs3.h"
 #include "game/common/textsys.h"
-#include "game/psx/audio.h"
 #include "game/psx/textpix.h"
 
 static sint32 lastpercentage = -1;
@@ -30,28 +28,10 @@ void tScreenAudio::PlaySound(void)
         AudioMus::PlaySong(songlist->song[fSelectedSong].filename);
         fPrevSelectedSong = fSelectedSong;
     }
-    FeAudio::ApplyVolumes();
+    FeAudio::ApplySettings();
     if ((uint8)frontEnd.audioMode != (uint8)prevAudioMode)
     {
-        gStereoMode = 1;
-        Audio::direct3davail = 0;
-        audioTest = 1;
-        SNDSYSOPTS opts;
-        SNDSYS::getopts(&opts);
-        if ((uint8)frontEnd.audioMode == 1)
-        {
-            opts.set.outputchannels = 1;
-            gStereoMode = 0;
-            audioTest = 2;
-        }
-        else if ((uint8)frontEnd.audioMode == 0)
-            opts.set.outputchannels = 2;
-        else
-        {
-            opts.set.outputchannels = 2;
-            Audio::direct3davail = 1;
-        }
-        SNDSYS::setopts(&opts);
+        audioTest = (uint8)frontEnd.audioMode == 1 ? 2 : 1;
         prevAudioMode = frontEnd.audioMode;
     }
     sint16 item = (sint16)menuDefs->menuAudio.fCurrentItem;
@@ -123,7 +103,7 @@ void tScreenAudio::PlaySound(void)
             audioTestHandle = 0;
         }
         else
-            audioTestHandle = AudioCmn::PlaySound(gSndBnk[0].bnkID, RepresentativeSound, azimuth, vol, 64);
+            audioTestHandle = AudioCmn::PlaySound(gSndBnk[0].bnkID, RepresentativeSound, azimuth, 127, 64);
     }
     gMasterSFXLevel = (uint8)frontEnd.sfxVolume;
 }
@@ -233,7 +213,7 @@ void tScreenAudio::Cleanup(void)
         SNDstop(audioTestHandle);
         audioTest = 0;
     }
-    FeAudio::ApplyVolumes();
+    FeAudio::ApplySettings();
     tScreen::Cleanup();
     while (ginfo.areLoading != 0 || ginfo.soundIsPlaying != 0)
         FeAudio::systemtask(0);

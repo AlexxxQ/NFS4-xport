@@ -437,7 +437,7 @@ sint32 CopSpeak::Play(CopSpeak::tRequest *r, sint32 handle)
         vol = boosted < 128 ? boosted : 127;
     } else {
         sint32 attenuation = 128 - (noise >> 2);
-        vol = ((gMasterFENarrationLevel * attenuation) * 129) >> 14;
+        vol = AudioCmn::VoiceLevel(gMasterFENarrationLevel * attenuation * 129, 14);
     }
     playopts.bend = 64;
     playopts.vol = (char)vol;

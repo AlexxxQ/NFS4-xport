@@ -12,7 +12,8 @@ struct SoundVoicePrefix
     sint8 unknown0A;
     sint8 state;
     uint8 priority;
-    uint8 unknown0D[3];
+    uint8 preserveQuietVolume;
+    uint8 unknown0E[2];
     uint32 age;
     sint32 volumeRamp;
     sint32 volumeTarget;

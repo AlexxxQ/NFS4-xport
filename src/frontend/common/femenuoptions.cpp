@@ -923,7 +923,7 @@ void tMenuItemLeftRightAudioSlider::Draw(sint32 ox, sint32 oy, bool)
     if (fSelFade != 0)
         DrawShapeExtended((fAudioArt + 1), 0x10, 0, 0, 0, 0, &tCol);
     uint8 value = (uint8)fData->Value(kPlayerBoth);
-    DrawSlider(value, (uint8)fData->fMinValue, (uint8)fData->fMaxValue, (sint16)(sint32(fX) + 20), (sint16)(sint32(fY) + 1), fWidth, fHeight, 4, 4, false, false, fSelFade, fFadeVal);
+    DrawSlider((sint16)AudioCmn::VolumeSegments(value), 0, 15, (sint16)(sint32(fX) + 20), (sint16)(sint32(fY) + 1), fWidth, fHeight, 4, 4, false, false, fSelFade, fFadeVal);
 }
 
 sint32 tMenuItemLeftRightAudioSlider::Percentage(void)

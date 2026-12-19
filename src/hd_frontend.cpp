@@ -393,11 +393,11 @@ void hd_frontend_capture(Car::tObj *car, const Draw::CarCache *state, const Tran
         if (page != 0)
         {
             pass->highResPages[source] = page;
-            const bool stripePalette = hd_z3_uses_stripe_palette(type, i, car->render.upgradeFlags);
-            if ((color >= 16 || color == car->render.colorIndex) &&
-                (!stripePalette || i == 4))
-                pass->metadata[i][3] = (uint16)((source + 1) | (stripePalette ? HD_CAR_ATLAS_GLASS_ONLY : 0) |
-                    (hd_z3_wheel_upgrade(type, i, car->render.upgradeFlags) ? 32 : 0));
+            if (color >= 16 || color == car->render.colorIndex)
+            {
+                pass->metadata[i][3] = source + 1;
+                pass->metadata[141 + i][1] = hd_car_upgrade(page, i, car->render.colorIndex, car->render.upgradeFlags);
+            }
         }
     }
     for (sint32 i = 0; i < 90; ++i)
@@ -815,29 +815,34 @@ static const char menuVertex[] = "layout(location=0)in vec4 aPos;layout(location
                                  "if(housingUV&&index==35u&&(meta(35u).w&7u)==0u&&(meta(29u).w&7u)!=0u){index=29u;offset=ivec2(0);}"
                                  "uvec4 settings=meta(192u);uvec4 info=index<settings.z?meta(index):uvec4(0u);if(which==0u&&mode==0u){if((uint(uDraw[4].w)&2u)!=0u){if((aTex.y&1u)==0u)offset=ivec2(settings.xy);}else if((info.z&127u)!=0u){uvec4 license=meta(194u);offset=(info.z&2u)!=0u?ivec2(license.zw):ivec2(license.xy);}}\n"
                                  "bool uv16=(aTex.w&32768u)!=0u&&mode==0u&&which==0u;"
-                                 "bool signalUV=(aTex.w&32768u)!=0u&&mode==8u&&aTex.x==28u&&(index==28u||index==34u)&&meta(135u).x==6u&&meta(135u).z!=88u;"
+                                 HD_REAR_LAMP_UV_GLSL
                                  "bool frontLightUV=(aTex.w&32768u)!=0u&&mode==8u&&index==38u&&(aTex.y&1u)==0u;"
                                  "bool hdGlass=uDraw[11].x>0.5&&(index==4u||index==13u)&&which==0u;"
                                  "bool hdArch=uDraw[11].x>0.5&&index==2u&&which==0u;"
-                                 "vMenuUV16=uv16||signalUV||hdCarBodyUV(aTex,which)||frontLightUV||((hdGlass||hdArch)&&(aTex.w&32768u)!=0u)||(housingUV&&index==29u)?1u:0u;ivec2 hdOffset=offset;if(signalUV&&hdOffset.y>=128)hdOffset.y-=256;"
+                                 "vMenuUV16=uv16||rearLampUV||hdCarBodyUV(aTex,which)||frontLightUV||((hdGlass||hdArch)&&(aTex.w&32768u)!=0u)||(housingUV&&index==29u)?1u:0u;ivec2 hdOffset=offset;if(rearLampUV&&hdOffset.y>=128)hdOffset.y-=256;"
                                  "vHDUV=(vMenuUV16!=0u)?(aUV+vec2(hdOffset))/256.0:vec2(0.0);"
-                                 "vUV=uv16?mod(aUV*(255.0/256.0)+vec2(offset),256.0)+vec2(0.5):vec2(uvec2(ivec2((aTex.w&32768u)!=0u?round(aUV*(255.0/256.0)):aUV)+offset)&uvec2(255u))+vec2(0.5);vColor=vec4(mode==8u&&(flags&128u)!=0u?vec3(128.0/255.0):uDraw[4].rgb,1.0);vMenuTex=uvec4(info.xy,mode==0u?((uint(uDraw[4].w)&2u)!=0u?aTex.y&1u:0u):(mode&8u)!=0u?aTex.y&1u:0u,index<settings.z?1u:0u);uint hdPage=info.w&7u;if(hdPage>0u&&hdPage<=6u&&((info.w&16u)==0u||hdGlass))vMenuTex.w|=2u|(hdPage<<2)|(info.w&0xff20u);vRegion=index<settings.z?ivec4(meta(198u+index)):ivec4(0);\n"
+                                 "vUV=uv16?mod(aUV*(255.0/256.0)+vec2(offset),256.0)+vec2(0.5):vec2(uvec2(ivec2((aTex.w&32768u)!=0u?round(aUV*(255.0/256.0)):aUV)+offset)&uvec2(255u))+vec2(0.5);vColor=vec4(mode==8u&&(flags&128u)!=0u?vec3(128.0/255.0):uDraw[4].rgb,1.0);vMenuTex=uvec4(info.xy,mode==0u?((uint(uDraw[4].w)&2u)!=0u?aTex.y&1u:0u):(mode&8u)!=0u?aTex.y&1u:0u,index<settings.z?1u:0u);uint hdPage=info.w&7u;if(hdPage>0u&&hdPage<=6u){vMenuTex.w|=2u|(hdPage<<2)|(info.w&0xff00u);if(index!=4u||(aTex.y&1u)==0u)vMenuTex.w|=(meta(141u+index).y<<16)|(index>=19u?32u:0u);}vRegion=index<settings.z?ivec4(meta(198u+index)):ivec4(0);\n"
                                  "vMenuNormal=aN.xyz;vMenuFacet=aTex.y;\n"
-                                 "vDepth=c.z;vFog=vec2(0.0);gl_Position=vec4(c.x*uDraw[3].x+c.z*uDraw[3].y,c.z*uDraw[3].z-c.y*uDraw[9].w,1.0000305*c.z-2.0000305,c.z);vReflectionClip=gl_Position.yw;gl_Position.xy=gl_Position.xy*uDraw[10].xy+gl_Position.w*uDraw[10].zw;}\n";
+                                 "vDepth=c.z;vFog=vec2(0.0);gl_Position=vec4(c.x*uDraw[3].x+c.z*uDraw[3].y,c.z*uDraw[3].z-c.y*uDraw[9].w,1.0000305*c.z-2.0000305,c.z);"
+                                 // Give lens decals a small depth allowance at the body surface.
+                                 "if(rearLampUV&&hdPage>0u&&hdPage<=6u)gl_Position.z-=2.0000305*3.0/max(c.z-3.0,1.0);"
+                                 "vReflectionClip=gl_Position.yw;gl_Position.xy=gl_Position.xy*uDraw[10].xy+gl_Position.w*uDraw[10].zw;}\n";
 
-static const char menuFragment[] = "flat in uvec4 vMenuTex;flat in ivec4 vRegion;flat in uint vMenuUV16;in vec2 vHDUV;in vec2 vReflectionClip;smooth in vec3 vMenuNormal;flat in uint vMenuFacet;uniform vec4 uDraw[12];uniform highp usampler2D uAux0;uniform highp sampler2DArray uAux4;\n" VID_PSX_SAMPLING_GLSL HD_VRAM_WORD_GLSL HD_PSX_COLOR_GLSL HD_WHEEL_UPGRADE_GLSL HD_CAR_ATLAS_GLSL HD_FRONTEND_REFLECTION_GLSL "uvec4 menuMeta(uint id){return texelFetch(uAux0,ivec2(int(id),int(uDraw[3].w)),0);}\n"
-                                   "void main(){vec2 uv=vUV;vec3 tint=vColor.rgb;uvec4 tex=vMenuTex;ivec4 region=vRegion;if(uDraw[5].x>0.5){"
+static const char menuFragment[] = "flat in uvec4 vMenuTex;flat in ivec4 vRegion;flat in uint vMenuUV16;in vec2 vHDUV;in vec2 vReflectionClip;smooth in vec3 vMenuNormal;flat in uint vMenuFacet;uniform vec4 uDraw[12];uniform highp usampler2D uAux0;uniform highp sampler2DArray uAux4;\n" VID_PSX_SAMPLING_GLSL HD_VRAM_WORD_GLSL HD_PSX_COLOR_GLSL HD_CAR_UPGRADE_GLSL HD_CAR_ATLAS_GLSL HD_FRONTEND_REFLECTION_GLSL "uvec4 menuMeta(uint id){return texelFetch(uAux0,ivec2(int(id),int(uDraw[3].w)),0);}\n"
+                                   "void main(){uint pass=uint(uParams[0].x);"
+                                   "if(pass==6u&&uDraw[11].x>1.5){outColor=vec4(0.0);return;}"
+                                   "vec2 uv=vUV;vec3 tint=vColor.rgb;uvec4 tex=vMenuTex;ivec4 region=vRegion;if(uDraw[5].x>0.5){"
                                    "if((tex.w&2u)!=0u&&hdCarAtlasSample(vUV,vHDUV,vMenuUV16!=0u,vRegion,tex.w).a<0.999)discard;"
                                    "vec3 n=vec3(dot(uDraw[6].xyz,vMenuNormal),dot(uDraw[7].xyz,vMenuNormal),dot(uDraw[8].xyz,vMenuNormal));uvec4 e=menuMeta(193u);"
                                    "uv=vec2(n.x,abs(n.z))+vec2(e.z+64u,e.w)+vec2(0.5);region=ivec4(menuMeta(195u));"
                                    "if(region.z>0&&region.w>0)uv=clamp(uv,vec2(region.xy)+vec2(0.5),vec2(region.xy+region.zw)-vec2(0.5));else uv=mod(uv-vec2(0.5),vec2(256.0))+vec2(0.5);"
-                                   "tint=(vMenuFacet&4u)!=0u?uDraw[9].rgb:uDraw[5].yzw;tex=uvec4(e.xy,1u,1u);}if((tex.w&1u)==0u)discard;uint word=vidPsxDecode(tex.y,tex.x,ivec2(floor(uv)));if(word==0u&&(tex.w&2u)==0u)discard;uint pass=uint(uParams[0].x);bool semi=tex.z!=0u;bool stp=(word&32768u)!=0u;\n"
+                                   "tint=(vMenuFacet&4u)!=0u?uDraw[9].rgb:uDraw[5].yzw;tex=uvec4(e.xy,1u,1u);}if((tex.w&1u)==0u)discard;uint word=vidPsxDecode(tex.y,tex.x,ivec2(floor(uv)));if(word==0u&&(tex.w&2u)==0u)discard;bool semi=tex.z!=0u;bool stp=(word&32768u)!=0u;\n"
                                    "bool atlasAlpha=(tex.w&2u)!=0u&&uDraw[11].x>=0.0;"
                                    "if(atlasAlpha&&pass!=0u&&pass<6u)discard;"
                                    "if(pass==6u&&!atlasAlpha&&semi&&stp)discard;"
                                    "if(pass<6u&&!atlasAlpha){if(pass==0u){if(semi)discard;}else if(pass==1u){if(!semi||stp)discard;}else{if(!semi||!stp||((tex.y>>5)&3u)!=pass-2u)discard;}}\n"
                                    "uint alphaClass=pass==6u?(semi?1u:0u):pass==0u?0u:pass==1u?1u:2u;"
-                                   "vec4 color=hdPsxColor(uv,tex.y,tex.x,region,alphaClass,word);if((tex.w&2u)!=0u){vec3 palette=color.rgb;color=hdCarAtlasSample(uv,vHDUV,vMenuUV16!=0u&&uDraw[5].x<=0.5,region,tex.w);if((tex.w&32u)!=0u)color.rgb=hdWheelUpgrade(color.rgb,palette);}"
+                                   "vec4 color=hdPsxColor(uv,tex.y,tex.x,region,alphaClass,word);if((tex.w&2u)!=0u){color=hdCarAtlasSample(uv,vHDUV,vMenuUV16!=0u&&uDraw[5].x<=0.5,region,tex.w);color.rgb=hdCarUpgrade(color.rgb,uv,ivec2(floor(uv)),tex,region);}"
                                    "if(color.a==0.0)discard;if(pass==7u){if(!atlasAlpha||color.a>=0.999)discard;}else if(atlasAlpha&&color.a<0.999)discard;"
                                    "if(pass==6u){outColor=vec4(0.0);return;}"
                                    "outColor=vec4(clamp(color.rgb*tint*(255.0/128.0),0.0,1.0)*menuReflectionLight(vReflectionClip,uDraw[11].yzw),pass==7u?color.a:uParams[0].y);}\n";
@@ -1000,6 +1005,13 @@ static int hd_frontend_draw_compare(const void *left, const void *right)
     return a->first > b->first ? -1 : a->first < b->first ? 1 : 0;
 }
 
+static bool hd_frontend_body_occludes(sint32 part)
+{
+    // Brake and indicator quads must not show through the opposite side.
+    return part == 16 || part == 17 || part == 25 || part == 26 ||
+        part == 32 || part == 33;
+}
+
 static bool hd_frontend_car_draws(sint32 index, HdFrontendModel *model, uint32 count, sint32 pass, bool useInteriorDepth)
 {
     const HdFrontendPass *source = menuRender + index;
@@ -1008,15 +1020,18 @@ static bool hd_frontend_car_draws(sint32 index, HdFrontendModel *model, uint32 c
     {
         const HdFrontendDraw *draw = menuDraws + drawIndex;
         const sint32 partIndex = draw->part;
-        const bool interiorDepthPart = partIndex == 0 || (partIndex >= 36 && partIndex <= 42);
+        const bool body = partIndex == 0 || partIndex == 41 || partIndex == 42;
+        const bool depthWriter = body || (useInteriorDepth && partIndex >= 36 && partIndex <= 40);
         if ((pass == MENU_CAR_MIRROR_LAYER) != draw->foregroundMirror)
             continue;
-        if (pass == MENU_CAR_DEPTH_PASS && !interiorDepthPart)
+        if (pass == MENU_CAR_DEPTH_PASS && !depthWriter)
             continue;
         if (pass == MENU_CAR_ALPHA_PASS && (!draw->hdGlass || !draw->hdAtlasAlpha))
             continue;
 
-        const bool depthTest = !useInteriorDepth || interiorDepthPart || pass != MENU_CAR_PAINT_LAYER;
+        // Keep the original layer order for decals, lights and other surface details
+        const bool depthTest = pass != MENU_CAR_PAINT_LAYER || hd_frontend_body_occludes(partIndex) ||
+            (useInteriorDepth && depthWriter);
         HdFrontendGeometry *part = model->parts + partIndex;
         float uniforms[12][4] = {0};
         memcpy(uniforms, source->matrices[partIndex], sizeof(source->matrices[partIndex]));
@@ -1034,7 +1049,11 @@ static bool hd_frontend_car_draws(sint32 index, HdFrontendModel *model, uint32 c
         memcpy(uniforms[6], source->normal, sizeof(source->normal));
         memcpy(uniforms[10], menuMapping, sizeof(menuMapping));
         uniforms[9][3] = 1024.0f / 240;
-        uniforms[11][0] = draw->wheelShadow ? -1.0f : draw->hdGlass || draw->hdArch ? 1.0f : 0.0f;
+        // The arch masks the exhaust even when this paint color uses the PSX palette.
+        // Only the depth pass bypasses the transparent texels in the wheel opening.
+        const bool archDepth = pass == MENU_CAR_DEPTH_PASS && body &&
+            part->vertices[draw->first].tex[0] == 2;
+        uniforms[11][0] = archDepth ? 2.0f : draw->wheelShadow ? -1.0f : draw->hdGlass || draw->hdArch ? 1.0f : 0.0f;
         hd_frontend_reflection_uniforms(&uniforms[11][1], source->reflected);
         for (sint32 effect = 0; effect < (pass < 0 ? 2 : 1); ++effect)
         {
@@ -1061,7 +1080,7 @@ static bool hd_frontend_car_draws(sint32 index, HdFrontendModel *model, uint32 c
 }
 
 static const HdCarAtlasPage *hd_frontend_atlas_page(const HdFrontendPass *source, sint32 part,
-    const VID_VERTEXHD &vertex, bool glass, sint32 &which, sint32 &texture)
+    const VID_VERTEXHD &vertex, sint32 &which, sint32 &texture)
 {
     texture = vertex.tex[0];
     const sint32 mode = source->envmap[part] & 9;
@@ -1090,7 +1109,7 @@ static const HdCarAtlasPage *hd_frontend_atlas_page(const HdFrontendPass *source
         return 0;
     const uint16 atlas = source->metadata[texture][3];
     const uint16 page = atlas & 7;
-    return page > 0 && page <= 6 && ((atlas & HD_CAR_ATLAS_GLASS_ONLY) == 0 || (glass && which == 0))
+    return page > 0 && page <= 6
         ? source->highResPages[page - 1] : 0;
 }
 
@@ -1106,6 +1125,7 @@ static bool hd_frontend_car(sint32 index)
     const bool bmwMainView = model->type == 1 && !source->reflected;
     const bool useInteriorDepth = bmwMainView && (source->metadata[43][3] & 7) != 0;
     bool hasHdGlass = false;
+    bool needsBodyDepth = false;
     uint32 capacity = 0;
     for (sint32 partIndex = 0; partIndex < 57; ++partIndex)
         if (source->visible[partIndex] != 0 && source->visible[partIndex] < 17)
@@ -1126,6 +1146,7 @@ static bool hd_frontend_car(sint32 index)
         HdFrontendGeometry *part = model->parts + partIndex;
         if (part->count == 0)
             continue;
+        needsBodyDepth = needsBodyDepth || hd_frontend_body_occludes(partIndex);
         if (part->mesh == 0)
         {
             part->mesh = vid_mesh_create_hd(part->count);
@@ -1153,7 +1174,7 @@ static bool hd_frontend_car(sint32 index)
             const VID_VERTEXHD &vertex = part->vertices[first];
             const bool glass = useInteriorDepth && hd_car_glass_facet(partIndex, vertex.tex[0], vertex.tex[1]);
             sint32 which, texture;
-            const HdCarAtlasPage *atlas = hd_frontend_atlas_page(source, partIndex, vertex, glass, which, texture);
+            const HdCarAtlasPage *atlas = hd_frontend_atlas_page(source, partIndex, vertex, which, texture);
             const bool hdGlass = atlas != 0 && glass && which == 0;
             const bool hdArch = atlas != 0 && which == 0 && hd_car_arch_cutout(model->type, partIndex, texture);
             const bool wheelShadow = partIndex == 5 && texture == 32 && (source->envmap[partIndex] & 9) == 8 &&
@@ -1193,13 +1214,12 @@ static bool hd_frontend_car(sint32 index)
     }
     if (count > 1)
         qsortPSX(menuDraws, count, sizeof(*menuDraws), hd_frontend_draw_compare);
-    if (useInteriorDepth)
+    if (useInteriorDepth || needsBodyDepth)
     {
-        // Establish depth before painting the cabin and body, so a farther
-        // triangle cannot overwrite visible texels of the steering wheel.
+        // Use the same body mask on the pedestal and its reflection
         if (!vid_clear_depth())
             return false;
-        success = hd_frontend_car_draws(index, model, count, MENU_CAR_DEPTH_PASS, true) && success;
+        success = hd_frontend_car_draws(index, model, count, MENU_CAR_DEPTH_PASS, useInteriorDepth) && success;
     }
     success = hd_frontend_car_draws(index, model, count, MENU_CAR_PAINT_LAYER, useInteriorDepth) && success;
     if (hasHdGlass)
@@ -1208,8 +1228,9 @@ static bool hd_frontend_car(sint32 index)
     {
         // Glass does not write depth, so the mirrors still test against the opaque car.
         success = hd_frontend_car_draws(index, model, count, MENU_CAR_MIRROR_LAYER, true) && success;
-        success = vid_clear_depth() != 0 && success;
     }
+    if (useInteriorDepth || needsBodyDepth)
+        success = vid_clear_depth() != 0 && success;
     success = hd_frontend_halos(index) && success;
     return success;
 }

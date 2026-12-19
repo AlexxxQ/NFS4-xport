@@ -240,7 +240,7 @@ sint16 LoadGame(sint16 player, bool PinkSlips, bool)
         if (frontEnd.raceType == 6)
             frontEnd.raceType = 0;
         if (player == 0)
-            FeAudio::ApplyVolumes();
+            FeAudio::ApplySettings();
     }
     CURRENTLYUSINGMEMCARD = 0;
     return 0;

@@ -115,6 +115,7 @@ sint32 iSNDplaytaggedtimbre(uint8 *sample, SNDPLAYOPTS *options, SoundTimbrePara
     if (channel < 0)
         return channel;
     SoundVoicePrefix *voice = &((SoundVoicePrefix *)(sndgs.voiceMemory))[channel];
+    voice->preserveQuietVolume = options->preserveQuietVolume;
     voice->unknown33 = (uint8)parameters->values[37].value;
     voice->basePitch = (uint16)parameters->values[16].value;
     uint32 keyDifference = parameters->values[7].value - ((key));

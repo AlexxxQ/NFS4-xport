@@ -20,6 +20,7 @@ struct SNDPLAYOPTS
     uint16 timemult;
     uint16 azimuth;
     sint16 elevation;
+    uint8 preserveQuietVolume;
 };
 
 #endif

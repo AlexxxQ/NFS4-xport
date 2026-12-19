@@ -142,11 +142,12 @@ class tPMenuItemLeftRightSlider : public tPMenuItemInteractive
 public:
     sint32 *fData;
     char fMaxVal;
+    bool fAudioVolume;
     virtual ~tPMenuItemLeftRightSlider(void);
     virtual bool Debounce(void);
     virtual void ProcessInput(tInputKeyType &keyval, tPMenuCommand &);
     virtual void Draw(bool selected);
-    tPMenuItemLeftRightSlider(uint32 textDescription, sint32 *dataPtr, char maxVal);
+    tPMenuItemLeftRightSlider(uint32 textDescription, sint32 *dataPtr, char maxVal, bool audioVolume = false);
 };
 
 class tPMenuItemLeftRightSliderIndexed : public tPMenuItemLeftRightSlider

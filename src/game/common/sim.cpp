@@ -133,9 +133,7 @@ void Sim::FadeInSFX(void)
     FUNCTION_MARKER(0x800B67F8, "NFS4.EXE");
     if (simGlobal.gameTicks == 0)
     {
-        sint32 level = gMasterSFXLevel;
         gMasterSFXLevel = 0;
-        GameSetup::gData.userSetting.sfxLevel = level;
         return;
     }
     if (simGlobal.gameTicks - 17U < 64U)

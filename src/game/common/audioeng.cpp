@@ -111,7 +111,7 @@ void AudioEng::Set(sint32 player, sint32 vol, sint32 esp, sint32 gas, sint32 cam
         s->sep = 0;
         boost = a->outCarBoost;
     }
-    sint32 volume = (vol * boost) >> 6;
+    sint32 volume = AudioCmn::VoiceLevel(vol * boost, 6);
     if (volume >= 2048)
         volume = 2047;
     s->vol = (uint16)volume;
@@ -151,7 +151,10 @@ void AudioEng::Update(void)
                         }
                         vol *= exhaust;
                     }
-                    vol = (vol * s->vol) >> 21;
+                    const uint32 gainProduct = vol * s->vol;
+                    vol = gainProduct >> 21;
+                    if (vol == 0 && gainProduct != 0)
+                        vol = 1;
                     if (vol > 127)
                         vol = 127;
                     g->vol[n] = vol;
@@ -191,6 +194,7 @@ void AudioEng::Update(void)
             playopts.patnum = (sint8)g->chan[n].patchnum;
             playopts.pitchmult = (uint16)g->dop;
             playopts.use3dpos = 1;
+            playopts.preserveQuietVolume = 1;
             playopts.elevation = 0;
             if (g->left[n].handle == -1) {
                 playopts.azimuth = leftazim;

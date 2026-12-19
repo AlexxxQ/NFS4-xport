@@ -56,6 +56,13 @@ extern "C" void iSNDpsxeffectvol(sint32 left, sint32 right)
         abort();
 }
 
+static sint32 EnginePanGain(sint32 volume, sint32 balance)
+{
+    // Round only after scaling into the SPU's signed 15-bit gain range.
+    const sint32 gain = (volume * 129 * balance + 32768) >> 16;
+    return gain > 16383 ? 16383 : gain;
+}
+
 extern "C" void iSNDsetvol(sint32 channel, sint32 left, sint32 right)
 {
     FUNCTION_MARKER(0x800FF238, "NFS4.EXE");
@@ -63,9 +70,22 @@ extern "C" void iSNDsetvol(sint32 channel, sint32 left, sint32 right)
     uint32 registers = 0x1F801C00 + ((uint32)channel << 4);
     uint32 leftScaled = ((uint32)left << 7) + left;
     uint32 rightScaled = ((uint32)right << 7) + right;
+    const bool engine = ((SoundVoicePrefix *)sndgs.voiceMemory)[channel].preserveQuietVolume != 0;
+    if (engine)
+    {
+        const sint32 sine = iSNDsin(voice->pan >> 6);
+        const sint32 l = EnginePanGain(voice->volume, 65536 - sine);
+        const sint32 r = EnginePanGain(voice->volume, 65536 + sine);
+        leftScaled = left < 0 ? -l : l;
+        rightScaled = right < 0 ? -r : r;
+        if (voice->channelCount == 1 && sndgs.options.set.outputchannels != 2)
+        {
+            leftScaled = rightScaled = (l + r) >> 1;
+        }
+    }
     if (voice->channelCount == 1)
     {
-        if (sndgs.options.set.outputchannels == 2)
+        if (sndgs.options.set.outputchannels == 2 || engine)
         {
             if (!spu_mmio_write(0, registers, 2, leftScaled & 0x7FFFu, 3))
                 abort();
@@ -496,6 +516,13 @@ extern "C" sint32 iSNDvol(sint32 channel, sint32 volume)
     }
     uint8 mode = voice->unknown1E;
     XASSERT(mode <= 1);
+    if (((SoundVoicePrefix *)sndgs.voiceMemory)[channel].preserveQuietVolume)
+    {
+        // Keep phase history independent of quiet sample gain. The actual
+        // volume is applied in iSNDsetvol, including on output mode changes.
+        voice->volume = (sint8)volume;
+        volume = 63;
+    }
     sint32 left;
     sint32 right;
     if (mode == 0)

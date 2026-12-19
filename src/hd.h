@@ -260,8 +260,15 @@ struct HdViewPose
 struct VID_TEXTURE;
 struct VID_MATERIAL;
 
+struct HdCarUpgrades
+{
+    uint16 body[16][19];
+    uint16 rims[8];
+};
+
 struct HdCarAtlasPage
 {
+    const HdCarUpgrades *upgrades;
     uint8 *pixels;
     uint16 size;
     bool hasAlpha;
@@ -326,6 +333,7 @@ void hd_capture_pause(void);
 void hd_og_presented(void);
 bool hd_pause_preview(void);
 bool hd_car_pose(sint32 slot, float phase, MATRIXF *matrix);
+uint16 hd_car_upgrade(const HdCarAtlasPage *page, sint32 texture, sint32 paint, uint32 upgrades);
 const HdCarAtlasPage *hd_car_highres_page(sint32 type, sint32 country, sint32 variant, sint32 texture, uint8 &source, uint8 &color);
 bool hd_view_pose(sint32 player, float phase, MATRIXF *matrix, HdViewPose *view);
 

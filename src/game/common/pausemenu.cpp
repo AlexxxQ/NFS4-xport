@@ -322,11 +322,12 @@ void tPMenuItemLeftRightChoice::Draw(bool selected)
     Hud::FBuildGT4(&HudPmx::gShapes[19], x + 4, y, 0xBEBEUL);
 }
 
-tPMenuItemLeftRightSlider::tPMenuItemLeftRightSlider(uint32 textDescription, sint32 *dataPtr, char maxVal) : tPMenuItemInteractive(textDescription)
+tPMenuItemLeftRightSlider::tPMenuItemLeftRightSlider(uint32 textDescription, sint32 *dataPtr, char maxVal, bool audioVolume) : tPMenuItemInteractive(textDescription)
 {
     FUNCTION_MARKER(0x800A7828, "NFS4.EXE");
     fData = dataPtr;
     fMaxVal = maxVal;
+    fAudioVolume = audioVolume;
 }
 
 tPMenuItemLeftRightSlider::~tPMenuItemLeftRightSlider(void)
@@ -386,14 +387,12 @@ void tPMenuItemLeftRightSlider::Draw(bool selected)
     sint16 x = (sint16)TextSys::WordX(fTextDescription);
     sint16 y = (sint16)((uint16)gPause_CurrentY + 4);
     PauseMenu::MenuTextPositioned((sint16)fTextDescription, (sint16)selected, (sint16)(fFlags & 1), x);
+    const sint32 maximum = (uint8)fMaxVal;
+    if (maximum == 0)
+        abort();
+    const sint32 filled = fAudioVolume ? AudioCmn::VolumeSegments(*fData) : *fData * 15 / maximum;
     for (sint32 i = 0; i < 15; ++i)
     {
-        sint32 value = *fData;
-        uint32 maximum = (uint8)fMaxVal;
-        if (maximum == 0)
-            abort();
-        sint32 scaled = (value * 15);
-        sint32 filled = scaled / (sint32)maximum;
         uint32 col = 0x323232;
         if (i < filled)
             col = selected ? 0xBEBEUL : 0x808080UL;

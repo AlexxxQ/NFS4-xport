@@ -13,7 +13,7 @@
 #include "game/common/pausemenu.h"
 #include "game/common/replay.h"
 #include "game/common/textsys.h"
-#include "game/psx/audio.h"
+
 #include "game/psx/device.h"
 #include "game/psx/hud.h"
 #include "game/psx/psxcontroller.h"
@@ -120,8 +120,8 @@ void tPauseMenuDefs::operator delete(void *memory) throw()
 }
 
 tPauseMenuDefs::tPauseMenuDefs(void)
-    : itemGamePaused(0), itemContinue(1, kMPause_Continue), itemRestart(2, kMPause_Restart), itemOptions(3, &menuOptions, 0), itemQuitRace(4, kMPause_QuitToRaceSummary), itemForfeitRace(5, kMPause_ForfeitToRaceSummary), menuPause(&itemGamePaused, static_cast<tPMenuItem *>(&itemContinue), static_cast<tPMenuItem *>(&itemRestart), static_cast<tPMenuItem *>(&itemOptions), static_cast<tPMenuItem *>(&itemQuitRace), static_cast<tPMenuItem *>(&itemForfeitRace), static_cast<tPMenuItem *>(0)), itemOptionsTitle(6), itemAudioSettings(7, &menuAudioSettings, 0), itemControllerSettings(8, &menuControllerConfig, 0), menuOptions(&itemOptionsTitle, static_cast<tPMenuItem *>(&itemAudioSettings), static_cast<tPMenuItem *>(&itemControllerSettings), static_cast<tPMenuItem *>(0)), itemAudioSettingsTitle(10), iteratorAudioMode(&InGameSelectListAudioMode[0], &GameSetup::gData.userSetting.audioMode), itemAudioSettingsAudioMode(11, &iteratorAudioMode), itemAudioSettingsMusicVolume(12, &gMasterMusicLevel, 127),
-      itemAudioSettingsFXVolume(13, &gMasterSFXLevel, 127), itemAudioSettingsSpeechVolume(14, &gMasterFENarrationLevel, 127), itemAudioSettingsEngineVolume(15, &gMasterEngineLevel, 127), itemAudioSettingsAmbientVolume(16, &gMasterAmbientLevel, 127), menuAudioSettings(&itemAudioSettingsTitle, static_cast<tPMenuItem *>(&itemAudioSettingsAudioMode), static_cast<tPMenuItem *>(&itemAudioSettingsMusicVolume), static_cast<tPMenuItem *>(&itemAudioSettingsFXVolume), static_cast<tPMenuItem *>(&itemAudioSettingsSpeechVolume), static_cast<tPMenuItem *>(&itemAudioSettingsEngineVolume), static_cast<tPMenuItem *>(&itemAudioSettingsAmbientVolume), static_cast<tPMenuItem *>(0)), iteratorConfig(&SelectListConfig[0], &GameSetup::gData.controllerData.controllerConfig[0], &Device::gPausePortIndex), itemControllerSettingsTitle(20), itemControllerConfig(21, &iteratorConfig), itemControllerShockMode(27, &GameSetup::gData.controllerData.shockMode[0], 127, &Device::gPausePortIndex),
+    : itemGamePaused(0), itemContinue(1, kMPause_Continue), itemRestart(2, kMPause_Restart), itemOptions(3, &menuOptions, 0), itemQuitRace(4, kMPause_QuitToRaceSummary), itemForfeitRace(5, kMPause_ForfeitToRaceSummary), menuPause(&itemGamePaused, static_cast<tPMenuItem *>(&itemContinue), static_cast<tPMenuItem *>(&itemRestart), static_cast<tPMenuItem *>(&itemOptions), static_cast<tPMenuItem *>(&itemQuitRace), static_cast<tPMenuItem *>(&itemForfeitRace), static_cast<tPMenuItem *>(0)), itemOptionsTitle(6), itemAudioSettings(7, &menuAudioSettings, 0), itemControllerSettings(8, &menuControllerConfig, 0), menuOptions(&itemOptionsTitle, static_cast<tPMenuItem *>(&itemAudioSettings), static_cast<tPMenuItem *>(&itemControllerSettings), static_cast<tPMenuItem *>(0)), itemAudioSettingsTitle(10), iteratorAudioMode(&InGameSelectListAudioMode[0], &GameSetup::gData.userSetting.audioMode), itemAudioSettingsAudioMode(11, &iteratorAudioMode), itemAudioSettingsMusicVolume(12, &GameSetup::gData.userSetting.musicLevel, 127, true),
+      itemAudioSettingsFXVolume(13, &GameSetup::gData.userSetting.sfxLevel, 127, true), itemAudioSettingsSpeechVolume(14, &GameSetup::gData.userSetting.speechLevel, 127, true), itemAudioSettingsEngineVolume(15, &GameSetup::gData.userSetting.engineLevel, 127, true), itemAudioSettingsAmbientVolume(16, &GameSetup::gData.userSetting.ambientLevel, 127, true), menuAudioSettings(&itemAudioSettingsTitle, static_cast<tPMenuItem *>(&itemAudioSettingsAudioMode), static_cast<tPMenuItem *>(&itemAudioSettingsMusicVolume), static_cast<tPMenuItem *>(&itemAudioSettingsFXVolume), static_cast<tPMenuItem *>(&itemAudioSettingsSpeechVolume), static_cast<tPMenuItem *>(&itemAudioSettingsEngineVolume), static_cast<tPMenuItem *>(&itemAudioSettingsAmbientVolume), static_cast<tPMenuItem *>(0)), iteratorConfig(&SelectListConfig[0], &GameSetup::gData.controllerData.controllerConfig[0], &Device::gPausePortIndex), itemControllerSettingsTitle(20), itemControllerConfig(21, &iteratorConfig), itemControllerShockMode(27, &GameSetup::gData.controllerData.shockMode[0], 127, &Device::gPausePortIndex),
       itemControllerShockImpact(28, &GameSetup::gData.controllerData.shockImpact[0], 127, &Device::gPausePortIndex), menuControllerConfig(&itemControllerSettingsTitle, static_cast<tPMenuItem *>(&itemControllerConfig), static_cast<tPMenuItem *>(&itemControllerShockMode), static_cast<tPMenuItem *>(&itemControllerShockImpact), static_cast<tPMenuItem *>(0)), itemConfirmTitle(4), itemConfirmAreYouSure(36), itemConfirmNo(38, kMPause_BackupMenu), itemConfirmYes(37, kMPause_BackupMenu), menuConfirmYesNo(&itemConfirmTitle, static_cast<tPMenuItem *>(&itemConfirmAreYouSure), static_cast<tPMenuItem *>(&itemConfirmNo), static_cast<tPMenuItem *>(&itemConfirmYes), static_cast<tPMenuItem *>(0))
 {
     FUNCTION_MARKER(0x8009DED4, "NFS4.EXE");
@@ -143,24 +143,9 @@ void MPause::MusicLogic(char active)
     static sint32 lastplaytick;
     sint32 sndover = 1;
     sint32 samp = 16;
-    sint32 audioMode = GameSetup::gData.userSetting.audioMode;
-    if (audioMode == 0)
-    {
-        gStereoMode = 1;
-        Audio::direct3davail = 0;
-    }
-    else if (audioMode == 1)
-    {
-        gStereoMode = 0;
-        Audio::direct3davail = 0;
-    }
-    else if (audioMode == 2)
-    {
-        gStereoMode = 1;
-        Audio::direct3davail = 1;
-    }
     if (active != 0)
     {
+        AudioCmn::ApplyRaceSettings();
         if (wasActive == 0)
         {
             sint32 level = AudioCmn::MusicLevel(gMasterMusicLevel);
@@ -217,7 +202,10 @@ void MPause::MusicLogic(char active)
                     sint32 now = ticks;
                     sint32 volume = vol;
                     lastplaytick = now;
-                    SFXHandle = AudioCmn::PlaySound(bank, samp, 0, volume, 64);
+                    const sint32 sfxLevel = gMasterSFXLevel;
+                    gMasterSFXLevel = volume;
+                    SFXHandle = AudioCmn::PlaySound(bank, samp, 0, 127, 64);
+                    gMasterSFXLevel = sfxLevel;
                 }
             }
         }

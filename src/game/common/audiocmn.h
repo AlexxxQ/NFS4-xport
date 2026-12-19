@@ -59,6 +59,13 @@ public:
     static void * gCruiseTables;
 
     static sint32 MusicLevel(sint32 level);
+    static sint32 VolumeSegments(sint32 level);
+    static sint32 VoiceLevel(sint32 gain, uint32 fractionalBits)
+    {
+        const sint32 volume = gain >> fractionalBits;
+        return gain > 0 && volume == 0 ? 1 : volume;
+    }
+    static void ApplyRaceSettings(void);
     static sint32 GetTrackRecordLapTime(void);
     static void InitThunder(void);
     static void PlayThunder(sint32 intensity, sint32 azimuth);

@@ -697,6 +697,7 @@ void Front::InitGraphics(void)
         }
     Platform::ResetDCTBuffer();
     Init_PSX_FrontEnd();
+    FeAudio::ApplySettings();
 }
 
 sint32 Front::Menu(tFront::ProcessingType role)
@@ -1769,13 +1770,14 @@ sint32 *Front::BuildStream(sint32 *stream)
 void Front::GetInGameVars(void)
 {
     FUNCTION_MARKER(0x8002B6D8, "FRONT.BIN");
-    uint8 musicLevel = (uint8)gMasterMusicLevel;
-    frontEnd.musicVolume = (char)musicLevel;
-    AudioMus::Volume((musicLevel * 35) >> 6);
-    frontEnd.sfxVolume = (char)gMasterSFXLevel;
-    frontEnd.engineVolume = (char)gMasterEngineLevel;
-    frontEnd.narrationVolume = (char)gMasterFENarrationLevel;
-    frontEnd.ambientVolume = (char)gMasterAmbientLevel;
+    const GameSetup::tUserSetting &settings = GameSetup::gData.userSetting;
+    frontEnd.audioMode = (char)settings.audioMode;
+    frontEnd.musicVolume = (char)settings.musicLevel;
+    frontEnd.sfxVolume = (char)settings.sfxLevel;
+    frontEnd.engineVolume = (char)settings.engineLevel;
+    frontEnd.narrationVolume = (char)settings.speechLevel;
+    frontEnd.ambientVolume = (char)settings.ambientLevel;
+    FeAudio::ApplySettings();
     frontEnd.pinkSlipsForfeit = (sint16)GameSetup::gData.pinkSlipsForfeit;
     for (sint32 i = 0; i < 2; ++i)
     {

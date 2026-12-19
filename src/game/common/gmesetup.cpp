@@ -221,11 +221,7 @@ void GameSetup::StartUp(sint32 *FrontEndDataStream)
         gData.sgge = 0x80;
     if (PAD_state(0) == 0x0620)
         gData.sgge = 0x100;
-    gMasterMusicLevel = gData.userSetting.musicLevel;
-    gMasterSFXLevel = gData.userSetting.sfxLevel;
-    gMasterFENarrationLevel = gData.userSetting.speechLevel;
-    gMasterEngineLevel = gData.userSetting.engineLevel;
-    gMasterAmbientLevel = gData.userSetting.ambientLevel;
+    AudioCmn::ApplyRaceSettings();
     Device::SetHardCodedKeys();
 }
 

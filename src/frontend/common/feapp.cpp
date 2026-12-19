@@ -134,7 +134,7 @@ void tFEApplication::PerformMenuInitialization(void)
 {
     FUNCTION_MARKER(0x80013234, "FRONT.BIN");
     fCurrentMusic = 0;
-    AudioMus::Volume(((uint8)frontEnd.musicVolume * 35) >> 6);
+    AudioMus::Volume(AudioCmn::MusicLevel((uint8)frontEnd.musicVolume));
     tDialogBase::InitializeClass();
     Clock::SystemStartUp();
     Draw::gDoVSync = 1;
@@ -338,7 +338,7 @@ void tFEApplication::UpdateMusic(void)
     static char garagePattern[] = "garage*";
     static char showcasePattern[] = "showcase*";
     static char victoryPattern[] = "victory*";
-    AudioMus::Volume(((uint8)frontEnd.musicVolume * 35) >> 6);
+    AudioMus::Volume(AudioCmn::MusicLevel((uint8)frontEnd.musicVolume));
     uint32 music = fCurrentMusic;
     if ((music & 0x1000U) != 0)
         AudioMus::PlaySong(menuPattern);
@@ -437,7 +437,7 @@ void tFEApplication::RunDemoVideo(void)
     AudioCmn::LoadFESamples();
     LoadAllHelpShapes();
     UpdateMusic();
-    AudioMus::Volume(((uint8)frontEnd.musicVolume * 35) >> 6);
+    FeAudio::ApplySettings();
     gLargestUnused = largestunused();
     fCurrentMenu[0]->Initialize();
     fCurrentScreen[0]->Initialize();
@@ -724,7 +724,7 @@ tAppCommand tFEApplication::MainLoop(tMenu *newMenu)
                                     fprintf(stderr, "pink slips save failed: %d\n", sint32(err));
 #endif
                                     UpdateMusic();
-                                    AudioMus::Volume(((uint8)frontEnd.musicVolume * 35) >> 6);
+                                    AudioMus::Volume(AudioCmn::MusicLevel((uint8)frontEnd.musicVolume));
                                     break;
                                 }
                             }

@@ -104,6 +104,7 @@ sint32 iSNDallocchan(uint32 mask, sint32 channels, sint32 priority, sint32 *play
             }
         }
         voice->state = 1;
+        voice->preserveQuietVolume = 0;
         voice->age = sndgs.clock;
         voice->priority = (uint8)priority;
     }
