@@ -289,7 +289,8 @@ static bool hd_frontend_geometry(HdFrontendGeometry *part, const Transformer::zO
     for (sint32 face = object->numFacet - 1; face >= 0; --face)
     {
         const Transformer::zFacet *facet = object->facet + face;
-        const uint8 ids[3] = {facet->vertexId0, facet->vertexId1, facet->vertexId2};
+        uint16 ids[3];
+        object->faceIndices(facet, ids);
         const Transformer::zUV uv[3] = {facet->uv0, facet->uv1, facet->uv2};
         if ((!halo && facet->textureIndex >= 51) || ids[0] >= object->numVertex || ids[1] >= object->numVertex || ids[2] >= object->numVertex)
             return false;

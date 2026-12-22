@@ -285,6 +285,7 @@ static Transformer::zScene *read_car_scene(char *filestart, sint32 filesize, sin
         Nobj->uv16 = 0;
         Nobj->uv32 = 0;
         Nobj->vertex32 = 0;
+        Nobj->indices16 = 0;
         offset += 28;
         scene->obj[i] = Nobj;
         if (i == 39)
@@ -369,14 +370,14 @@ static Transformer::zScene *read_car_scene(char *filestart, sint32 filesize, sin
         uint32 cursor = (uint32)offset + 16;
         uint32 payloadEnd = cursor;
         uint32 uvOffsets[57];
-        bool valid = (version == 1 || version == 2) && objectCount == 57 && cursor <= (uint32)filesize &&
+        bool valid = (version >= 1 && version <= 3) && objectCount == 57 && cursor <= (uint32)filesize &&
                      payloadSize == (uint32)filesize - cursor;
         if (valid)
             payloadEnd = cursor + payloadSize;
         uint32 vertexOffsets[57] = {};
         for (sint32 i = 0; valid && i < 57; ++i)
         {
-            if (version == 2)
+            if (version >= 2)
             {
                 if (cursor > payloadEnd || payloadEnd - cursor < 2) { valid = false; break; }
                 uint16 vertexCount = 0;
@@ -394,7 +395,7 @@ static Transformer::zScene *read_car_scene(char *filestart, sint32 filesize, sin
             uint16 facetCount = 0;
             memcpy(&facetCount, rawData + cursor, sizeof(facetCount));
             cursor += 2;
-            uint32 faceStride = version == 2 ? 6 * sizeof(float) : 12;
+            uint32 faceStride = version >= 2 ? 6 * sizeof(float) : 12;
             if (facetCount != objects[i].numFacet || facetCount > (payloadEnd - cursor) / faceStride)
             {
                 valid = false;
@@ -403,11 +404,26 @@ static Transformer::zScene *read_car_scene(char *filestart, sint32 filesize, sin
             uvOffsets[i] = cursor;
             cursor += (uint32)facetCount * faceStride;
         }
+        // v3 appends one uint16 triplet per triangle after all v2 data.
+        if (version == 3)
+        {
+            for (int i = 0; valid && i < 57; ++i)
+            {
+                const uint32 count = 3u * objects[i].numFacet;
+                if (count > (payloadEnd - cursor) / sizeof(uint16)) return invalid_scene();
+                const uint16 *ids = reinterpret_cast<const uint16 *>(rawData + cursor);
+                for (uint32 j = 0; j < count; ++j)
+                    if (ids[j] >= objects[i].numVertex) return invalid_scene();
+                objects[i].indices16 = ids;
+                cursor += count * sizeof(uint16);
+            }
+            if (!valid || cursor != payloadEnd) return invalid_scene();
+        }
         valid = valid && cursor == payloadEnd;
         if (valid)
             for (sint32 i = 0; i < 57; ++i)
             {
-                if (version == 2)
+                if (version >= 2)
                 {
                     objects[i].vertex32 = reinterpret_cast<const float *>(rawData + vertexOffsets[i]);
                     objects[i].uv32 = reinterpret_cast<const float *>(rawData + uvOffsets[i]);

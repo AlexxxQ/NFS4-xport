@@ -1419,6 +1419,9 @@ static const Group *worldCustomObjectGroup;
 static HdWorldChunk *worldDefinitions;
 static sint32 worldDefinitionCount;
 static HdWorldChunk *worldChunks;
+// Shares the track vertex buffers. Only the filtered index buffers are owned.
+static HdWorldChunk *beamChunks;
+static bool trackBeamEnabled;
 static sint32 worldChunkCount;
 static VID_SHADER *skyShader;
 static VID_MATERIAL *skyMaterial;
@@ -1448,6 +1451,11 @@ uint32 hd_sun_triangles;
 uint32 hd_moon_quads;
 uint32 hd_lightning_quads;
 static VID_SHADER *worldShader;
+static VID_SHADER *staticDepthShader;
+static VID_MATERIAL *staticDepthMaterial;
+// Chunk instances are contiguous. The final range holds persistent scenery.
+static uint32 casterStart[HD_SCENERY_CHUNKS + 2];
+static uint32 customCasterStart;
 static VID_SHADER *worldBatchShader;
 static VID_MATERIAL *worldBatchMaterial;
 static HdWorldChunk worldBatch;
@@ -2376,8 +2384,10 @@ static void hd_scene_release(void)
     memset(&sceneFrame, 0, sizeof(sceneFrame));
 }
 
+static void local_clear();
 static void hd_track_clear(void)
 {
+    local_clear();
     vid_tex_free(hdTrack.texture);
     free(hdTrack.payload);
     memset(&hdTrack, 0, sizeof(hdTrack));
@@ -2400,6 +2410,8 @@ static uint32 hd_track_crc(const void *data, size_t size)
     return ~crc;
 }
 
+#include "hd_track_lights.h"
+
 void hd_track_load(const char *name, void *grp, uint32 size)
 {
     hd_track_clear();
@@ -2409,6 +2421,8 @@ void hd_track_load(const char *name, void *grp, uint32 size)
         return;
     const size_t stemLength = extension - name;
     memcpy(path, name, stemLength);
+    memcpy(path + stemLength, ".LGT", sizeof(".LGT"));
+    local_load(path, grp, size);
     memcpy(path + stemLength, ".TRH", sizeof(".TRH"));
     FILE *stream = 0;
     if (!openfile(path, 1, &stream))
@@ -2602,6 +2616,7 @@ void hd_release_level(void)
     hd_road_release();
     for (sint32 i = 0; i < worldChunkCount; ++i)
     {
+        if (beamChunks) vid_index_free(beamChunks[i].indices);
         vid_mesh_free(worldChunks[i].mesh);
         vid_index_free(worldChunks[i].indices);
         free(worldChunks[i].faces);
@@ -2704,6 +2719,8 @@ void hd_release_level(void)
     vid_index_free(worldBatchIndices);
     worldBatchIndices = 0;
     free(worldChunks);
+    free(beamChunks);
+    beamChunks = 0;
     worldChunks = 0;
     worldChunkCount = 0;
     memset(sceneryFades, 0, sizeof(sceneryFades));
@@ -2883,6 +2900,10 @@ static void hd_free(void)
     worldBatchMaterial = 0;
     vid_shader_free(worldBatchShader);
     worldBatchShader = 0;
+    vid_mat_free(staticDepthMaterial);
+    staticDepthMaterial = 0;
+    vid_shader_free(staticDepthShader);
+    staticDepthShader = 0;
     vid_shader_free(worldShader);
     vid_tex_free(worldVram);
     vid_tex_free(worldMaterials);
@@ -2967,11 +2988,15 @@ static bool hd_objects_init(void)
     for (sint32 i = 0; i < chunks; ++i)
     {
         const Chunk *chunk = Track::chunkList + i;
+        if (i < HD_SCENERY_CHUNKS) casterStart[i] = used;
         hd_object_group(chunk->objInstanceBuf, chunk->simObjBuf, i, 0, &used);
         hd_object_group(chunk->objSpecialInstanceBuf, chunk->simObjBuf, i, 1, &used);
     }
+    if (chunks <= HD_SCENERY_CHUNKS) casterStart[chunks] = used;
     hd_object_group(gPersistObjInst, 0, -1, 2, &used);
+    if (chunks <= HD_SCENERY_CHUNKS) casterStart[chunks+1] = used;
     hd_object_group(gPersistMidgroundObjInst, 0, -1, 3, &used);
+    customCasterStart = used;
     hd_object_group(Object::customObjInst, Object::customSimObjs, -1, 4, &used);
     worldObjectCount = used;
     worldCustomObjectGroup = Object::customObjInst;
@@ -3954,6 +3979,47 @@ static bool hd_definition_build(HdWorldChunk *mesh, const Trk::ObjectDef *defini
     return true;
 }
 
+// Reject degenerate triangles and slopes below 45 degrees (road and shoulders).
+// Use the final triangle indices so custom track diagonals and UVs stay intact.
+static bool hd_beam_chunk_build(HdWorldChunk *out, const HdWorldChunk *world,
+                                const VID_VERTEX16 *vertices, const uint32 *indices)
+{
+    out->mesh = world->mesh;
+    out->center = world->center;
+    out->terrain = true;
+    uint32 *dst = 0;
+    for (uint32 i = 0; i < world->count; i += 3)
+    {
+        const sint16 *a = vertices[indices[i]].pos;
+        const sint16 *b = vertices[indices[i+1]].pos;
+        const sint16 *c = vertices[indices[i+2]].pos;
+        float u[3], v[3];
+        for (int k = 0; k < 3; ++k)
+        {
+            u[k] = float(b[k] - a[k]);
+            v[k] = float(c[k] - a[k]);
+        }
+        float x = u[1]*v[2] - u[2]*v[1];
+        float y = u[2]*v[0] - u[0]*v[2];
+        float z = u[0]*v[1] - u[1]*v[0];
+        if (x*x + z*z <= y*y) continue;
+        if (!dst)
+        {
+            out->indices = vid_index_create(world->count);
+            if (!out->indices) return false;
+            dst = vid_index_data(out->indices);
+        }
+        for (int k = 0; k < 3; ++k)
+        {
+            uint32 index = indices[i+k];
+            dst[out->count++] = index;
+            hd_mesh_bounds(out, vertices[index].pos);
+        }
+    }
+    if (out->count) vid_index_commit(out->indices, out->count);
+    return true;
+}
+
 static bool hd_world_build(void)
 {
     if (worldChunks != 0)
@@ -3965,6 +4031,11 @@ static bool hd_world_build(void)
     if (worldChunks == 0)
         return false;
     worldChunkCount = count;
+    FILE *disableBeam = xport_fopen("no-track-beam.test", "rb");
+    trackBeamEnabled = !disableBeam;
+    if (disableBeam) fclose(disableBeam);
+    if (trackBeamEnabled && GameSetup::gData.Time != 0)
+        beamChunks = (HdWorldChunk *)calloc(count, sizeof(*beamChunks));
     for (sint32 i = 0; i < count; ++i)
     {
         const Chunk *chunk = Track::chunkList + i;
@@ -4053,6 +4124,8 @@ static bool hd_world_build(void)
                     ++hd_world_invalid_count;
             }
         world->count = used * 6;
+        if (beamChunks && !hd_beam_chunk_build(beamChunks+i, world, vertices, indices))
+            trackBeamEnabled = false;
         hd_world_quad_count += used;
         vid_mesh_commit(world->mesh);
         vid_index_commit(world->indices, world->count);
@@ -4470,6 +4543,12 @@ static void hd_world_submit(const HdWorldChunk *mesh, const MATRIXF *model, cons
     hd_lighting_uniforms(uniforms, model, lightingView, receiver);
     uniforms[21][2] = shadowReceiver ? 0.0f : 1.0f;
     bool carSurface = lightingMaterial != 0 && (lightingMaterial->shader == carShader || lightingMaterial->shader == carCubeShader || lightingMaterial->shader == carDepthShader);
+    if (localCount && receiver && !lightingCapture && lightingView >= 0 && lightingView < 2)
+    {
+        int id = carSurface && materialRow >= 0 && materialRow < 9 ? materialRow+1 : 0;
+        uniforms[22][0] = (float)(HD_LOCAL_BASE + (id ? 8 + (id-1)*4 : 0)*4);
+        uniforms[22][1] = (float)localUsed[lightingView][id];
+    }
     float sunFade = carSurface ? hd_car_sun_fade(materialRow, carRenderPhase) : 1;
     memcpy(uniforms[26], camera->t, 3 * sizeof(float));
     memcpy(uniforms[29], &cubeOrigin, 3 * sizeof(float));
@@ -4878,7 +4957,7 @@ static const char carVertex[] = "layout(location=0) in vec4 aPos; layout(locatio
     "uvec2 pixel=uvec2(ivec2(floor(uv)));pixel=(pixel&(~carWindow))|(carOrigin&carWindow);uint word=vidPsxDecode(tex.y,tex.x,ivec2(pixel));bool integrated=uParams[1].z>0.5&&semi&&blend==0u;if(integrated)stp=(word&32768u)!=0u?2u:1u;\n" \
     "vec4 c=hdPsxColor(uv,tex.y,tex.x,region,stp,word);if((tex.w&2u)!=0u){c=hdCarAtlasSample(uv,vHDUV,vCarUV16!=0u,region,tex.w);c.rgb=hdCarUpgrade(c.rgb,uv,ivec2(pixel),tex,region);}\n" \
     "if(c.a==0.0||(atlasAlpha&&(atlasAlphaPass==(c.a>=0.999))))discard;\n" \
-    "vec3 lit=hdCarSun(hdCarEnvironment(hdLighting(clamp(c.rgb*tint*(255.0/128.0),0.0,1.0),c.rgb)));outColor=atlasAlphaPass?vec4(hdFog(lit),c.a):integrated?hdPsxPremultiplied(hdFog(lit),0u,(word&32768u)!=0u):premul?hdPsxPremultiplied(additive?lit*(1.0-hdFogAmount()):hdFog(lit),blend,true):vec4(hdFog(lit),uParams[0].y); }\n"
+    "vec3 lit=hdCarSun(hdCarEnvironment(hdLighting(clamp(c.rgb*tint*(255.0/128.0),0.0,1.0),c.rgb)))+hdLocalShine*vReflective;outColor=atlasAlphaPass?vec4(hdFog(lit),c.a):integrated?hdPsxPremultiplied(hdFog(lit),0u,(word&32768u)!=0u):premul?hdPsxPremultiplied(additive?lit*(1.0-hdFogAmount()):hdFog(lit),blend,true):vec4(hdFog(lit),uParams[0].y); }\n"
 
 static const char carFragment[] = HD_CAR_FRAGMENT_GLSL("vec3 hdCarEnvironment(vec3 base){return base;}\n");
 static const char carCompositeFragment[] = HD_CAR_FRAGMENT_GLSL(HD_CAR_ENVIRONMENT_GLSL);
@@ -5063,7 +5142,8 @@ static void hd_car_vertex_normals(const Transformer::zObj *object, VEC3F *normal
     for (sint32 face = 0; face < object->numFacet; ++face)
     {
         const Transformer::zFacet *facet = object->facet + face;
-        const uint8 ids[3] = {facet->vertexId0, facet->vertexId1, facet->vertexId2};
+        uint16 ids[3];
+        object->faceIndices(facet, ids);
         if (facet->textureIndex >= 51 || ids[0] >= object->numVertex || ids[1] >= object->numVertex || ids[2] >= object->numVertex)
             continue;
         const COORD16 *a = object->vertex + ids[0], *b = object->vertex + ids[1], *c = object->vertex + ids[2];
@@ -5172,9 +5252,11 @@ static float hd_car_decal_separation(const HdCarModel *car, sint32 part, const C
         for (sint32 index = 0; index < body->numFacet; ++index)
         {
             const Transformer::zFacet *facet = body->facet + index;
-            if (facet->vertexId0 >= body->numVertex || facet->vertexId1 >= body->numVertex || facet->vertexId2 >= body->numVertex)
+            uint16 ids[3];
+            body->faceIndices(facet, ids);
+            if (ids[0] >= body->numVertex || ids[1] >= body->numVertex || ids[2] >= body->numVertex)
                 continue;
-            const COORD16 *a = body->vertex + facet->vertexId0, *b = body->vertex + facet->vertexId1, *c = body->vertex + facet->vertexId2;
+            const COORD16 *a = body->vertex + ids[0], *b = body->vertex + ids[1], *c = body->vertex + ids[2];
             VEC3F e1 = {(float)b->x - a->x, (float)b->y - a->y, (float)b->z - a->z};
             VEC3F e2 = {(float)c->x - a->x, (float)c->y - a->y, (float)c->z - a->z};
             VEC3F cross = {direction.y * e2.z - direction.z * e2.y, direction.z * e2.x - direction.x * e2.z, direction.x * e2.y - direction.y * e2.x};
@@ -5212,11 +5294,12 @@ static sint32 hd_car_front_shadow_wheel(const HdCarModel *car, sint32 part, cons
     const float frontCenterX = (((float)firstHub.x + secondHub.x) * 0.5f - object->translation.x) / 256.0f;
     const bool firstHubPositive = firstHub.x > secondHub.x;
     const float centerZ = (parent.z - object->translation.z) / 256.0f;
-    const uint8 ids[3] = {facet->vertexId0, facet->vertexId1, facet->vertexId2};
+    uint16 ids[3];
+    object->faceIndices(facet, ids);
     sint32 side = -1;
     for (sint32 corner = 0; corner < 3; ++corner)
     {
-        const uint8 id = ids[corner];
+        const uint16 id = ids[corner];
         const float *position = object->vertex32 != 0 ? object->vertex32 + id * 3 : 0;
         const float x = position != 0 ? position[0] : object->vertex[id].x;
         const float z = position != 0 ? position[2] : object->vertex[id].z;
@@ -5297,7 +5380,8 @@ static bool hd_car_build(HdCarModel *car)
         for (sint32 face = object->numFacet - 1; face >= 0; --face)
         {
             const Transformer::zFacet *facet = object->facet + face;
-            uint8 ids[3] = {facet->vertexId0, facet->vertexId1, facet->vertexId2};
+            uint16 ids[3];
+            object->faceIndices(facet, ids);
             const Transformer::zUV uv[3] = {facet->uv0, facet->uv1, facet->uv2};
             if (facet->textureIndex >= 51 || ids[0] >= object->numVertex || ids[1] >= object->numVertex || ids[2] >= object->numVertex)
             {
@@ -5895,7 +5979,8 @@ static const HdCarSurface *hd_car_surfaces(HdCarModel *car, sint32 partIndex, si
 
 static sint32 hd_car_facet_bucket(const Transformer::zObj *object, const Transformer::zFacet *facet, const MATRIXF *model, const MATRIXF *camera, sint32 bias)
 {
-    const uint8 ids[3] = {facet->vertexId0, facet->vertexId1, facet->vertexId2};
+    uint16 ids[3];
+    object->faceIndices(facet, ids);
     uint32 sum = 0;
     for (sint32 corner = 0; corner < 3; ++corner)
     {
@@ -8312,7 +8397,7 @@ static void hd_halo_template_vertex(float rows[144][4], uint32 *used, const SVEC
     out[5] = target != 0 ? (float)target->vy : 0;
 }
 
-static bool hd_halo_prepare(HdHaloBuffer *owner, uint32 count, VID_MATERIAL *material, const char *fragment = weatherFragment)
+static bool hd_halo_prepare(HdHaloBuffer *owner, uint32 count, VID_MATERIAL *material, const char *fragment = weatherFragment, bool race = false)
 {
     if (owner->capacity >= count)
         return true;
@@ -8321,6 +8406,10 @@ static bool hd_halo_prepare(HdHaloBuffer *owner, uint32 count, VID_MATERIAL *mat
     for (sint32 shape = 0; shape < 4; ++shape)
     {
         uint32 used = 0;
+        // Put the eight core triangles first for race halos so distant lights
+        // can omit all beam triangles without a second draw or a different outline.
+        uint32 beamOffset = 8 * 3;
+        uint32 *beamCursor = race ? &beamOffset : &used;
         if (shape == 1)
             for (sint32 edge = 7; edge >= 0; --edge)
                 for (sint32 vertex = 0; vertex < 6; ++vertex)
@@ -8343,7 +8432,7 @@ static bool hd_halo_prepare(HdHaloBuffer *owner, uint32 count, VID_MATERIAL *mat
                 {
                     sint32 corner = order[vertex], id = ids[corner];
                     const SVECTOR *point = id < 0 ? 0 : id < 4 ? haloTables.spikes + id : haloTables.octagon + id - 4;
-                    hd_halo_template_vertex(templates[shape], &used, point, corner == 1 ? 2 : 0);
+                    hd_halo_template_vertex(templates[shape], beamCursor, point, corner == 1 ? 2 : 0);
                 }
             }
         }
@@ -8388,7 +8477,7 @@ static bool hd_car_halo_resources(void)
         vid_mat_commit(carHaloMaterial);
     }
     for (sint32 player = 0; player < 2; ++player)
-        if (!hd_halo_prepare(carHaloGpu + player, faces * 2, carHaloMaterial))
+        if (!hd_halo_prepare(carHaloGpu + player, faces * 2, carHaloMaterial, weatherFragment, true))
             return false;
     return true;
 }
@@ -8456,7 +8545,7 @@ static void hd_car_halo_emit(VID_VERTEX2D *vertices, uint32 *used, const HdLensP
         hd_sky_quad(vertices, used, points, colors, 0);
 }
 
-static void hd_halo_shape(VID_VERTEX2D *vertices, uint32 *used, HdLensPoint screen, CVECTOR halo, CVECTOR beam, float sx, float sy, float spin, float angleOuter, float projection, sint32 shape, float depth, float width, float height, float depthBias = 0)
+static void hd_halo_shape(VID_VERTEX2D *vertices, uint32 *used, HdLensPoint screen, CVECTOR halo, CVECTOR beam, float sx, float sy, float spin, float angleOuter, float projection, sint32 shape, float depth, float width, float height, float depthBias = 0, bool coreOnly = false)
 {
     if (haloBufferCapture != 0)
     {
@@ -8466,10 +8555,11 @@ static void hd_halo_shape(VID_VERTEX2D *vertices, uint32 *used, HdLensPoint scre
         values[2][0] = hd_param_color(halo);values[2][1] = hd_param_color(beam);values[2][2] = width;values[2][3] = height;
         const uint32 counts[4] = {72, 66, 12, 18};
         values[3][0] = (float)shape;
-        values[3][2] = (float)counts[shape];
+        const uint32 vertexCount = coreOnly ? 8 * 3 : counts[shape];
+        values[3][2] = (float)vertexCount;
         values[6][0] = depthBias;
         hd_halo_buffer_write(haloBufferCapture, *used / 72, values);
-        *used += counts[shape];
+        *used += vertexCount;
         return;
     }
     if (depthBias != 0)
@@ -8524,7 +8614,7 @@ static void hd_halo_shape(VID_VERTEX2D *vertices, uint32 *used, HdLensPoint scre
         HdLensPoint triangle[3] = {to, screen, from};
         CVECTOR colors[3] = {black, halo, black};
         hd_car_halo_emit(vertices, used, triangle, colors, 3, depth, width, height);
-        if (shape == 0)
+        if (shape == 0 && !coreOnly)
         {
             HdLensPoint quad[4] = {points[haloTables.spikeFrom[edge]], screen, points[edge + 4], points[haloTables.spikeTo[edge]]};
             CVECTOR colors[4] = {black, beam, black, black};
@@ -8546,6 +8636,20 @@ static VEC3F hd_halo_transform(const VEC3F *point, const MATRIXF *model, const M
             result.v[row] += menu[row][3];
     }
     return result;
+}
+
+static bool hd_halo_fade_beam(CVECTOR &beam, float shapeDepth)
+{
+    // Smoothly attenuate only the rays over the former middle LOD range.
+    if (shapeDepth > 3200.0f)
+    {
+        float t = fmaxf(0.0f, (7040.0f - shapeDepth) / (7040.0f - 3200.0f));
+        float gain = t * t * (3.0f - 2.0f * t);
+        beam.r = (uint8)(beam.r * gain + 0.5f);
+        beam.g = (uint8)(beam.g * gain + 0.5f);
+        beam.b = (uint8)(beam.b * gain + 0.5f);
+    }
+    return (beam.r | beam.g | beam.b) == 0;
 }
 
 static void hd_car_halo_geometry(VID_VERTEX2D *vertices, uint32 *used, const COORD16 *source, sint16 flag, sint32 type, bool reflection, sint16 reflectOffset, const MATRIXF *model, const MATRIXF *camera, const HdViewPose *view, float width, float height, float depthBias = 0, const float (*menu)[4] = 0, float menuX = 256, float menuY = 120)
@@ -8620,8 +8724,16 @@ static void hd_car_halo_geometry(VID_VERTEX2D *vertices, uint32 *used, const COO
     float spin = (style->flags & 8) != 0 ? (screen.x + width * 0.5f + screen.y + height * 0.5f) * (6.28318530718f / 1024) : 0;
     float sx = reflection ? -(base + outerSize / 128) / 4096 : (radius + outerSize / 32) / 4096;
     float sy = reflection ? sx : radius / 4096;
-    sint32 shape = reflection ? 3 : center.z < 3200 ? 0 : center.z < 7040 ? 1 : 2;
-    hd_halo_shape(vertices, used, screen, halo, beam, sx, sy, reflection ? 0 : spin, reflection ? 0 : angleOuter, projection, shape, menu != 0 ? center.z : center.z / 4, width, height, depthBias);
+    sint32 shape = reflection ? 3 : 0;
+    bool coreOnly = false;
+    if (!reflection)
+    {
+        if (menu)
+            shape = center.z < 3200 ? 0 : center.z < 7040 ? 1 : 2;
+        else
+            coreOnly = hd_halo_fade_beam(beam, center.z);
+    }
+    hd_halo_shape(vertices, used, screen, halo, beam, sx, sy, reflection ? 0 : spin, reflection ? 0 : angleOuter, projection, shape, menu != 0 ? center.z : center.z / 4, width, height, depthBias, coreOnly);
     if (menu == 0)
     {
         if (reflection)
@@ -8728,7 +8840,7 @@ static bool hd_track_halo_resources(void)
         uint32 count = trackHaloStates[player].count;
         if (count > 0xffffffff / 72)
             return false;
-        if (!hd_halo_prepare(trackHaloGpu + player, count, trackHaloMaterial))
+        if (!hd_halo_prepare(trackHaloGpu + player, count, trackHaloMaterial, weatherFragment, true))
             return false;
         if (trackHaloCommandCapacities[player] < count)
         {
@@ -8850,9 +8962,22 @@ static sint32 hd_track_halo_geometry(VID_VERTEX2D *vertices, uint32 *used, const
         }
     }
     float spin = (source->flags & 8) != 0 ? (screen.x + 160 + screen.y + height * 0.5f) * (6.28318530718f / 1024) : 0;
-    sint32 shape = shapeDepth < 3200 ? 0 : shapeDepth < 7040 ? 1 : 2;
     uint32 before = *used;
-    hd_halo_shape(vertices, used, screen, source->colors[0], source->colors[1], (radius + outer) / 4096, radius / 4096, spin, angleOuter, projection, shape, center.z, width, height);
+    CVECTOR colors[2] = {source->colors[0], source->colors[1]};
+    if (const HdLocalLamp *lamp = local_sprite(source))
+    {
+        if (lamp->size <= 0 || lamp->glow <= 0) return -1;
+        radius *= lamp->size;
+        outer *= lamp->size;
+        for (int i = 0; i < 2; ++i)
+        {
+            colors[i].r = (uint8)fminf(255, colors[i].r * lamp->glow);
+            colors[i].g = (uint8)fminf(255, colors[i].g * lamp->glow);
+            colors[i].b = (uint8)fminf(255, colors[i].b * lamp->glow);
+        }
+    }
+    bool coreOnly = hd_halo_fade_beam(colors[1], shapeDepth);
+    hd_halo_shape(vertices, used, screen, colors[0], colors[1], (radius + outer) / 4096, radius / 4096, spin, angleOuter, projection, 0, center.z, width, height, 0, coreOnly);
     if (!source->objectHalo)
     {
         VEC3F position = hd_track_halo_interpolate(halo->previousStart, &source->start, phase);
@@ -8968,7 +9093,8 @@ static void hd_car_halos_view(sint32 player, float phase, const MATRIXF *camera,
             for (sint32 face = 0; face < object->numFacet; ++face)
             {
                 const Transformer::zFacet *facet = object->facet + face;
-                uint8 ids[3] = {facet->vertexId0, facet->vertexId1, facet->vertexId2};
+                uint16 ids[3];
+                object->faceIndices(facet, ids);
                 if (ids[0] >= object->numVertex || ids[1] >= object->numVertex || ids[2] >= object->numVertex)
                     continue;
                 COORD16 points[3] = {object->vertex[ids[0]], object->vertex[ids[1]], object->vertex[ids[2]]};
@@ -10103,6 +10229,41 @@ struct HdLightingScene
     float phase;
 };
 
+// Use the same atlas coordinates and PS1 texture window as the visible object.
+// Do not bind the depth array while writing one of its layers.
+static bool hd_static_depth_resources()
+{
+    if (!staticDepthShader)
+        staticDepthShader = vid_shader_create(worldVertex,
+            "flat in uvec4 vPmx;flat in uvec2 vWindow;in vec2 vTrackUV;flat in uint vTrackHD;"
+            "flat in vec4 vTrackBounds;uniform sampler2D uAux7;\n"
+            VID_PSX_SAMPLING_GLSL HD_VRAM_WORD_GLSL
+            "void main(){bool semi=(vPmx.w&2u)!=0u;"
+            "if(vTrackHD!=0u){ivec2 size=textureSize(uAux7,0);"
+            "vec2 inset=min(0.5/vec2(size),(vTrackBounds.zw-vTrackBounds.xy)*0.5);"
+            "vec2 uv=clamp(vTrackUV,vTrackBounds.xy+inset,vTrackBounds.zw-inset);"
+            "float alpha=texelFetch(uAux7,clamp(ivec2(uv*vec2(size)),ivec2(0),size-1),0).a;"
+            "if(alpha<(semi?0.999:0.5))discard;}"
+            "else{ivec2 pixel=ivec2(uvec2(ivec2(floor(vUV)))&(~vWindow)&uvec2(255u));"
+            "uint word=vidPsxDecode(vPmx.y,vPmx.x,pixel);if(word==0u||(semi&&(word&32768u)!=0u))discard;}"
+            "outColor=vec4(0.0);}");
+    if (!staticDepthShader) return false;
+    if (!staticDepthMaterial)
+    {
+        staticDepthMaterial = vid_mat_create();
+        if (!staticDepthMaterial) return false;
+        VID_MATERIAL_DATA *data = vid_mat_data(staticDepthMaterial);
+        *data = *vid_mat_read(worldMaterial);
+        data->shader = staticDepthShader;
+        data->aux[5] = data->aux[6] = 0;
+        data->depth_bias_slope = 3;
+        data->depth_bias_units = 8;
+        vid_mat_commit(staticDepthMaterial);
+    }
+    hd_track_bind(staticDepthMaterial);
+    return true;
+}
+
 static bool hd_lighting_depth_resources(void)
 {
     if (carDepthShader == 0)
@@ -10268,10 +10429,101 @@ static bool hd_car_caster_prepare(HdCarModel *car, float phase)
     return true;
 }
 
+static void hd_headlight_statics(HdLightingScene *scene, const HdLightingProjection *projection, int player)
+{
+    sint32 first, count;
+    const bool chunks = worldChunkCount > 0 && worldChunkCount <= HD_SCENERY_CHUNKS &&
+                        hd_chunk_range(&scene->view, 0x4800, &first, &count);
+    if (!chunks) first = count = 0;
+
+    VID_RECT viewport = {0, 0, HD_LIGHTING_MAP_SIZE, HD_LIGHTING_MAP_SIZE};
+    bool begun = false;
+    auto submitCaster = [&](const HdWorldChunk *mesh, const MATRIXF *model, sint16 light)
+    {
+        if (!mesh->mesh || !mesh->count || !hd_lighting_caster_visible(mesh, model, projection)) return;
+        if (!begun)
+        {
+            vid_pass(staticDepthMaterial);
+            begun = true;
+        }
+        hd_world_submit(mesh, model, &scene->camera, &scene->view, viewport, 240,
+                        light, -1, 0, 0, 1, 0, 0, 0, 1, 0, staticDepthMaterial);
+        ++hd_lighting_caster_draws;
+    };
+
+    // Use the lamp owner's simulation slice, never the camera or adjacent chunks.
+    if (trackBeamEnabled && beamChunks && BWorldSm::slices && Cars::gHumanRaceCarList[player])
+    {
+        int slice = Cars::gHumanRaceCarList[player]->N.simRoadInfo.slice;
+        if (slice >= 0 && slice < gNumSlices)
+        {
+            int id = BWorldSm::slices[slice].chunkIndex;
+            if (id >= 0 && id < worldChunkCount)
+            {
+                MATRIXF model;
+                IdentityMatrixf(&model);
+                memcpy(model.t, &beamChunks[id].center, sizeof(model.t));
+                submitCaster(beamChunks + id, &model, -1);
+            }
+        }
+    }
+
+    // Race obstacles have no chunk. Their range follows the midground objects,
+    // which must stay excluded. Use the same distance test as the visible pass.
+    for (int k = -1; k <= (chunks ? count : -1) && worldSubmissionValid; ++k)
+    {
+        bool custom = k == -1;
+        int chunk = custom ? 0 : k == count ? worldChunkCount : (first+k) % worldChunkCount;
+        uint32 start = custom ? customCasterStart : casterStart[chunk];
+        uint32 end = custom ? worldObjectCount : casterStart[chunk+1];
+        for (uint32 i = start; i < end && worldSubmissionValid; ++i)
+        {
+            HdObjectEntry *entry = worldObjects + i;
+            const HdObjectState &state = entry->current;
+            if (entry->pieceCount)
+            {
+                if (!custom && !hd_chunk_visible(&scene->view, entry->chunk, true)) continue;
+                for (uint32 j = 0; j < entry->pieceCount && worldSubmissionValid; ++j)
+                {
+                    const HdObjectPiece *piece = entry->pieces + j;
+                    MATRIXF model;
+                    hd_object_piece_matrix(piece, objectReset ? 1 : scene->phase, &model,
+                                           state.orderOffset == -1 ? 4.0f : 1.0f);
+                    submitCaster(worldDefinitions + piece->definition, &model, piece->light);
+                }
+                continue;
+            }
+            if (state.orderOffset == -1 ||
+                !(state.type == 1 || state.type == 2 || state.type == 5 || state.type == 9 || hd_fixed_billboard_candidate(entry)) ||
+                !hd_object_visible(entry, &scene->view, first, count))
+                continue;
+            const HdWorldChunk *mesh = worldDefinitions + state.definition;
+            if (!mesh->mesh || !mesh->count) continue;
+            // Both headlights reuse the visible object's interpolated transform.
+            if (entry->renderModelGeneration[player] != renderGeneration)
+            {
+                hd_object_matrix_uncached(entry, scene->phase, &scene->camera, entry->renderModel + player);
+                entry->renderModelGeneration[player] = renderGeneration;
+            }
+            submitCaster(mesh, entry->renderModel + player, state.light);
+        }
+    }
+}
+
 static bool hd_lighting_scene(void *context, const HdLightingProjection *projection)
 {
     HdLightingScene *scene = (HdLightingScene *)context;
-    sint32 player = projection->layer < HD_LIGHTING_HEAD_LAYER ? projection->layer / HD_LIGHTING_SUN_CASCADES : (projection->layer - HD_LIGHTING_HEAD_LAYER) / HD_LIGHTING_LAMPS;
+    sint32 player = projection->layer >= HD_LOCAL_LAYER ? 0 : projection->layer < HD_LIGHTING_HEAD_LAYER ? projection->layer / HD_LIGHTING_SUN_CASCADES : (projection->layer - HD_LIGHTING_HEAD_LAYER) / HD_LIGHTING_LAMPS;
+    bool playerBeam = false;
+    if (hd_gpu_shadows_enabled && projection->layer >= HD_LIGHTING_HEAD_LAYER &&
+        projection->layer < HD_LOCAL_LAYER && projection->owner >= 0 && projection->owner < 9)
+        for (int p = 0; p < current.viewCount && p < Cars::gNumHumanRaceCars; ++p)
+            if (carModels[projection->owner].source == Cars::gHumanRaceCarList[p])
+            {
+                player = p;
+                playerBeam = true;
+                break;
+            }
     if (!hd_render_view_pose(player, scene->phase, &scene->camera, &scene->view))
         return false;
     lightingCapture = projection;
@@ -10305,6 +10557,8 @@ static bool hd_lighting_scene(void *context, const HdLightingProjection *project
             ++hd_lighting_caster_draws;
         }
     }
+    if (playerBeam && worldSubmissionValid)
+        hd_headlight_statics(scene, projection, player);
     lightingCapture = 0;
     return worldSubmissionValid;
 }
@@ -10330,9 +10584,11 @@ static void hd_lighting_car_lamps(sint32 slot, float phase)
         for (sint32 facetIndex = 0; facetIndex < part->object->numFacet && count < 2; ++facetIndex)
         {
             const Transformer::zFacet *facet = part->object->facet + facetIndex;
-            if (facet->vertexId0 >= part->object->numVertex || hd_car_halo_type(car, pose->visible, facet->flag) < 0)
+            uint16 ids[3];
+            part->object->faceIndices(facet, ids);
+            if (ids[0] >= part->object->numVertex || hd_car_halo_type(car, pose->visible, facet->flag) < 0)
                 continue;
-            const COORD16 *point = part->object->vertex + facet->vertexId0;
+            const COORD16 *point = part->object->vertex + ids[0];
             float local[3] = {point->x * (pose->mirrored ? -0.25f : 0.25f), point->y * 0.25f, point->z * 0.25f};
             HdLightingLamp lamp = {};
             for (sint32 row = 0; row < 3; ++row)
@@ -10365,6 +10621,8 @@ static void hd_lighting_car_lamps(sint32 slot, float phase)
             lamp.owner = slot;
             lamp.active = true;
             positions[count] = lamp.position;
+            for (int p = 0; p < current.viewCount && p < Cars::gNumHumanRaceCars; ++p)
+                if (car->source == Cars::gHumanRaceCarList[p]) lamp.playerBeam = true;
             hd_lighting_lamp(slot * 2 + count++, &lamp);
         }
     }
@@ -10373,7 +10631,8 @@ static void hd_lighting_car_lamps(sint32 slot, float phase)
 static bool hd_lighting_prepare(float phase)
 {
     hd_lighting_frame(current.viewCount);
-    if (!hd_lighting_depth_resources())
+    if (!hd_lighting_depth_resources() ||
+        (hd_gpu_shadows_enabled && hd_headlights_enabled && GameSetup::gData.Time != 0 && !hd_static_depth_resources()))
         return false;
     worldSubmissionValid = true;
     hd_car_upload();
@@ -10393,6 +10652,24 @@ static bool hd_lighting_prepare(float phase)
                 break;
             }
         float distance = scene.view.world.chunkFarSquared > 0 ? sqrtf(scene.view.world.chunkFarSquared) * 2.5f : 16384;
+        if (localCount)
+        {
+            local_active(player, scene.view);
+
+            for (int i = 0; i < 9; ++i)
+            {
+                MATRIXF body;
+                localCarValid[i] = carModels[i].active && hd_render_car_pose(i, phase, &body);
+                if (localCarValid[i])
+                    local_select(player, i+1, body, 192);
+                else
+                {
+                    memset(localSlots[player]+8+i*4, 0, sizeof(LocalSlot)*4);
+                    localUsed[player][i+1] = 0;
+                }
+            }
+            local_select(player, 0, scene.camera, distance);
+        }
         hd_lighting_sun(player, &scene.camera, &shadowDirection, hd_gpu_shadows_enabled != 0 && GameSetup::gData.Time == 0, distance, sunWeight);
     }
     if (hd_headlights_enabled != 0 && GameSetup::gData.Time != 0)

@@ -10,6 +10,7 @@ static VID_TEXTURE *lightingData;
 static HdLightingProjection projections[HD_LIGHTING_LAYERS];
 static float records[2][HD_LIGHTING_RECORDS][4];
 static bool lightingReady;
+static uint32 localShadowIds[HD_LOCAL_SHADOWS];
 static sint32 lightingViews = 1;
 uint32 hd_lighting_captures;
 uint32 hd_lighting_caster_draws;
@@ -172,6 +173,7 @@ void hd_lighting_free(void)
 void hd_lighting_frame(sint32 views)
 {
     lightingViews = views == 2 ? 2 : 1;
+    memset(localShadowIds, 0, sizeof(localShadowIds));
     memset(projections, 0, sizeof(projections));
     memset(records, 0, sizeof(records));
     for (uint32 layer = 0; layer < HD_LIGHTING_LAYERS; ++layer)
@@ -237,7 +239,40 @@ void hd_lighting_lamp(sint32 lamp, const HdLightingLamp *source)
         destination[5][3] = 1;
         memcpy(destination[6], source->color, 3 * sizeof(float));
         destination[6][3] = (float)projection->layer;
+        destination[7][0] = source->playerBeam ? 1.0f : 0.0f;
     }
+}
+
+// A single perspective map covers the road-facing side of a street light.
+// Share identical light views between players. Reserve half the pool per split view.
+int hd_lighting_local_shadow(int view, uint32 id, const HdLightingLamp &source, float outer)
+{
+    int slot = 0;
+    while (slot < HD_LOCAL_SHADOWS && localShadowIds[slot] != id) ++slot;
+    if (slot == HD_LOCAL_SHADOWS)
+    {
+        int quota = HD_LOCAL_SHADOWS / lightingViews;
+        slot = view * quota;
+        while (slot < (view+1)*quota && localShadowIds[slot]) ++slot;
+        if (slot == (view+1)*quota) return 0;
+        HdLightingProjection &p = projections[HD_LOCAL_LAYER + slot];
+        if (!hd_lighting_spot(&p, &source)) return 0;
+        // Match the spot cone with a soft border. Point lights look down at the road.
+        float c = fminf(.999f, fmaxf(.16f, outer));
+        float scale = .9f*c / sqrtf(1-c*c);
+        for (int j = 0; j < 4; ++j)
+        {
+            p.rows[0][j] *= scale / 1.5f;
+            p.rows[1][j] *= scale / 2.5f;
+        }
+        localShadowIds[slot] = id;
+    }
+    const HdLightingProjection &p = projections[HD_LOCAL_LAYER + slot];
+    int index = HD_LOCAL_MATRIX + slot*5;
+    memcpy(records[view]+index, p.rows, sizeof(p.rows));
+    records[view][index+4][0] = (float)p.layer;
+    records[view][index+4][1] = hd_shadow_strength;
+    return index;
 }
 
 bool hd_lighting_capture(HdLightingCaster draw, void *context)
@@ -299,4 +334,9 @@ void hd_lighting_uniforms(float uniforms[26][4], const MATRIXF *model, sint32 vi
     }
     uniforms[21][0] = enabled && lightingReady ? 1.0f : 0.0f;
     uniforms[21][1] = (float)view;
+}
+
+float (*hd_local_record(int view, int slot))[4]
+{
+    return records[view] + HD_LOCAL_BASE + slot * 4;
 }
