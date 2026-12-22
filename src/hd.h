@@ -269,6 +269,7 @@ struct HdCarUpgrades
 struct HdCarAtlasPage
 {
     const HdCarUpgrades *upgrades;
+    const HdCarAtlasPage *tuned;
     uint8 *pixels;
     uint16 size;
     bool hasAlpha;
@@ -278,7 +279,7 @@ struct HdCarAtlasPage
 struct HdCarAtlas
 {
     VID_TEXTURE *texture;
-    const HdCarAtlasPage *pages[54];
+    const HdCarAtlasPage *pages[108];
     uint32 count;
     uint32 size;
 };
@@ -292,7 +293,7 @@ bool hd_car_atlas_has_alpha(const HdCarAtlasPage &page, const float uv[3][2]);
     "float size=(flags&32768u)!=0u?1024.0:512.0;float scale=size/256.0;" \
     "vec2 p=exactHD?preciseUV*size:uv*scale+vec2(0.5);" \
     "if(!exactHD&&region.z>0&&region.w>0)p=clamp(p,vec2(region.xy)*scale+vec2(0.5),vec2(region.xy+region.zw)*scale-vec2(0.5));" \
-    "p=clamp(p,vec2(0.5),vec2(size-0.5));vec4 c=texture(uAux4,vec3(p/vec2(textureSize(uAux4,0).xy),float((flags>>8)&63u)));" \
+    "p=clamp(p,vec2(0.5),vec2(size-0.5));vec4 c=texture(uAux4,vec3(p/vec2(textureSize(uAux4,0).xy),float((flags>>8)&127u)));" \
     "return vec4(c.a>0.0?c.rgb/c.a:vec3(0.0),c.a);}"
 
 void hd_capture_transform(const float source[3][4], HdRenderTransform *result);
@@ -333,7 +334,7 @@ void hd_capture_pause(void);
 void hd_og_presented(void);
 bool hd_pause_preview(void);
 bool hd_car_pose(sint32 slot, float phase, MATRIXF *matrix);
-uint16 hd_car_upgrade(const HdCarAtlasPage *page, sint32 texture, sint32 paint, uint32 upgrades);
+uint16 hd_car_upgrade(const HdCarAtlasPage *page, sint32 texture, sint32 paint, uint32 upgrades, uint16 &atlasFlags);
 const HdCarAtlasPage *hd_car_highres_page(sint32 type, sint32 country, sint32 variant, sint32 texture, uint8 &source, uint8 &color);
 bool hd_view_pose(sint32 player, float phase, MATRIXF *matrix, HdViewPose *view);
 

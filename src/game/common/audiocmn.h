@@ -95,7 +95,7 @@ public:
     static void PlayerHornOn(sint32 carIndex, sint32 Distsq, sint32 iFreqIn, sint32 azimuth, sint32 doppler);
     static sint32 PlayerHornOff(sint32 carIndex);
     static void PlayFESFX(sint32 SFXnum);
-    static void PlayFESFXVol(sint32 SFXnum, sint32 vol);
+    static sint32 PlayFESFXVol(sint32 SFXnum, sint32 vol);
     static void PlayWrongWaySFX(void);
     static void PlayPauseSound(sint32 patch);
     static void Pause(void);

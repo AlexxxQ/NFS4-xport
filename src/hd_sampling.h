@@ -36,19 +36,11 @@ inline bool hd_car_glass_facet(sint32 part, sint32 texture, uint16 flags)
            (texture == 4 || texture == 13) && (flags & 1) != 0;
 }
 
-inline bool hd_car_arch_cutout(sint32 carType, sint32 part, sint32 texture)
+inline bool hd_car_arch_cutout(sint32 part, sint32 texture)
 {
-    return carType == 1 && texture == 2 &&
+    return texture == 2 &&
            (part == 0 || part == 1 || part == 41 || part == 42);
 }
-
-// Reflective paint also needs the exported UVs when drawing its base atlas.
-inline bool hd_car_body_exact_uv(sint32 part, sint32 texture)
-{
-    return texture == 4 || (texture == 1 && (part == 0 || part == 41 || part == 42));
-}
-
-enum { HD_CAR_BODY_EXACT_UV = 1024 };
 
 // Rear lamps use their edited atlas coordinates for both the base and first overlay
 inline bool hd_rear_lamp_uv(sint32 base, sint32 texture, sint32 mode, bool precise)
@@ -61,8 +53,14 @@ inline bool hd_rear_lamp_uv(sint32 base, sint32 texture, sint32 mode, bool preci
     "bool rearLampUV=(aTex.w&32768u)!=0u&&mode==8u&&(aTex.x==24u||aTex.x==25u||aTex.x==28u)" \
     "&&(index==aTex.x||index==aTex.x+6u);"
 
-#define HD_CAR_BODY_UV_GLSL \
-    "bool hdCarBodyUV(uvec4 tex,uint overlay){return (tex.w&32768u)!=0u&&(tex.z&1024u)!=0u&&overlay==0u;}\n"
+// All meshes with exported UVs sample the full HD atlas. Only animated
+// overlays wrap byte offsets. Keep unshifted edges at 1.0 and lamp offsets signed.
+#define HD_CAR_ATLAS_UV_GLSL \
+    "vec2 hdCarAtlasUV(vec2 uv,vec2 delta,bool overlay,bool rearLamp){" \
+    "if(rearLamp&&delta.y>=128.0)delta.y-=256.0;" \
+    "vec2 p=(uv+delta)/256.0;" \
+    "if(overlay&&!rearLamp)p=mix(p,fract(p),notEqual(delta,vec2(0.0)));" \
+    "return p;}\n"
 
 // Read the original 4-bit indices even when the replacement atlas uses new UVs
 #define HD_CAR_UPGRADE_GLSL \

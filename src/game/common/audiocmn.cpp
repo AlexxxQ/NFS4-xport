@@ -1584,7 +1584,7 @@ void AudioCmn::PlayFESFX(sint32 SFXnum)
     PlayFESFXVol(SFXnum, 127);
 }
 
-void AudioCmn::PlayFESFXVol(sint32 SFXnum, sint32 vol)
+sint32 AudioCmn::PlayFESFXVol(sint32 SFXnum, sint32 vol)
 {
     FUNCTION_MARKER(0x80079624, "NFS4.EXE");
     SNDPLAYOPTS playopts;
@@ -1596,8 +1596,9 @@ void AudioCmn::PlayFESFXVol(sint32 SFXnum, sint32 vol)
     playopts.pan = 64;
     playopts.bhandle = (char)gSndBnk[0].bnkID;
     playopts.vol = (char)volume;
-    SNDplay(&playopts);
+    sint32 handle = SNDplay(&playopts);
     NumSFXOn = (NumSFXOn + 1);
+    return handle;
 }
 
 void AudioCmn::PlayWrongWaySFX(void)

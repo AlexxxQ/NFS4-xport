@@ -446,6 +446,41 @@ void tFEApplication::RunDemoVideo(void)
     currentVideo = (currentVideo + 1) % 3;
 }
 
+static void PlayRaceStartEngine(sint32 player, uint8 patch)
+{
+    const uint32 strength = (uint8)frontEnd.shockMode[player];
+    const bool feedback = patch && strength && xport_input_rumble_supported(player);
+    const sint32 sound = patch ? AudioCmn::PlayFESFXVol(patch, 127) : -1;
+    const uint32 start = ticks;
+    bool rumble = feedback && sound >= 0;
+    const uint32 fadeTicks = 128;
+    uint32 nextUpdate = 0;
+    // The menu stops presenting frames here, so drive feedback from the audio wait
+    while ((uint32)ticks - start < 256)
+    {
+        const uint32 elapsed = (uint32)ticks - start;
+        if (rumble && elapsed >= nextUpdate)
+        {
+            if (elapsed >= fadeTicks || SNDover(sound))
+            {
+                xport_input_rumble(player, 0, 0);
+                rumble = false;
+            }
+            else
+            {
+                // Start at the configured strength and fade both motors over one second
+                const uint32 level = strength * (fadeTicks - elapsed);
+                xport_input_rumble(player, level * 4, level * 3 / 2);
+            }
+            nextUpdate = elapsed + 2;
+        }
+        psx_root_counter_poll();
+        FeAudio::systemtask(0);
+    }
+    if (rumble)
+        xport_input_rumble(player, 0, 0);
+}
+
 tAppCommand tFEApplication::MainLoop(tMenu *newMenu)
 {
     FUNCTION_MARKER(0x800142A4, "FRONT.BIN");
@@ -750,14 +785,7 @@ tAppCommand tFEApplication::MainLoop(tMenu *newMenu)
                     else
                         carManager.GetGarageCar((uint8)frontEnd.garageCar[(uint8)fPlayer], carInfo, (uint8)fPlayer);
                 raceCarSelected:
-                    if (carInfo.fEnginePatch != 0)
-                        AudioCmn::PlayFESFX(carInfo.fEnginePatch);
-                    uint32 startTicks = ticks;
-                    while ((uint32)ticks - startTicks < 256)
-                    {
-                        psx_root_counter_poll();
-                        FeAudio::systemtask(0);
-                    }
+                    PlayRaceStartEngine(player, carInfo.fEnginePatch);
                     GameSetup::gData.replayMode = 0;
                     presentation.Finish();
                     PerformMenuDestruction();

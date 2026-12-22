@@ -282,9 +282,16 @@ void Sim::MainGameLoop(void)
             simGlobal.time32Hz = Input::gTime;
         while (simGlobal.time32Hz <= Input::gTime && simVar.endSimGame == 0)
         {
+            bool allowLookBehind = true;
             if (Replay::ReplayMode == 2 && simVar.pauseSim == 0)
             {
                 Replay::GetInterfaceKey();
+                // HUD camera numbers are one-based. Clear a held button before
+                // a paused replay can update the newly selected camera.
+                const sint32 cameraNumber = Replay::ReplayInterface.camera + 1;
+                allowLookBehind = cameraNumber == 6 || cameraNumber == 7 || cameraNumber == 9;
+                if (!allowLookBehind)
+                    Input::gLookBehind[0] = Input::gLookBehind[1] = 0;
                 if (Replay::ReplayInterface.depressed == 4)
                 {
                     Replay::ReplayInterface.depressed = 0;
@@ -340,7 +347,7 @@ void Sim::MainGameLoop(void)
                                 Camera::NextMode(i);
                             if (Input::Interface(i == 0 ? 0x1C : 0x1D, 1) != 0)
                                 DashHUD::ToggleHud(i);
-                            Input::gLookBehind[i] = Input::Interface(i + 0x16, 0);
+                            Input::gLookBehind[i] = allowLookBehind ? Input::Interface(i + 0x16, 0) : 0;
                             CheckForPause(1);
                         }
                     }
