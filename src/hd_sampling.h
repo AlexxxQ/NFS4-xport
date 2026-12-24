@@ -30,6 +30,12 @@ void hd_texture_alias(const Draw::tPixMap *source, const Draw::tPixMap *destinat
 bool hd_texture_region(const Draw::tPixMap *pixmap, HdTextureRegion *region, bool respectPolicy = true);
 void hd_texture_regions_free(void);
 
+// GEO material "top" shares the roof atlas without its environment pass.
+inline bool hd_car_matte_top(uint16 texture, uint16 flags)
+{
+    return texture == 4 && (flags & 0x4000u) != 0;
+}
+
 inline bool hd_car_glass_facet(sint32 part, sint32 texture, uint16 flags)
 {
     return (part == 0 || part == 41 || part == 42) &&

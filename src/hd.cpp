@@ -2101,9 +2101,11 @@ void hd_capture_cars(void)
         sint32 country = car != 0 ? (uint8)car->render.currentCountry >> 7 : 0;
         const Transformer::zScene *scene = type >= 0 && type < 50 ? R3DCar::LoadedScenePointer[country][type] : 0;
         const Transformer::zScene *fullScene = type >= 0 && type < 50 && car->render.medOnly != 0 ? R3DCar::FullDetailScene[country][type] : 0;
+        // Keep Z3 and F50 rivals on the medium mesh in all race passes.
+        const bool midRival = (type == 1 || type == 12) && (car->carFlags & 4) == 0;
         if (fullScene != 0)
             scene = fullScene;
-        if (scene != 0 && scene->hdScene != 0)
+        if (!midRival && scene != 0 && scene->hdScene != 0)
             scene = scene->hdScene;
         if (model->source != car || model->scene != scene)
         {
@@ -2161,7 +2163,7 @@ void hd_capture_cars(void)
         model->type = type;
         model->inside = car->render.inside;
         model->dimensions = car->N.dimension;
-        model->mediumOnly = car->render.medOnly != 0 && fullScene == 0;
+        model->mediumOnly = midRival || (car->render.medOnly != 0 && fullScene == 0);
         model->headlights = (uint8)car->control.lights & 6;
         model->headlightColor = TrackSpec::gSpec.nightspec.nightcolor;
         model->envMapEnabled = envMapEnabled;
@@ -2229,7 +2231,7 @@ void hd_capture_cars(void)
             matrixtdef frontSteering = {0};
             bool captureFrontSteering = steerFrontShadows && variant == 0;
             if (variant != 3 || ((model->inside & 1) != 0 && type < 28))
-                R3DCar::PrepareRenderParts(car, &origin, variant, model->inside, matrices, positions, visible, !model->mediumOnly, scene,
+                R3DCar::PrepareRenderParts(car, &origin, midRival && variant == 0 ? 1 : variant, model->inside, matrices, positions, visible, !model->mediumOnly, scene,
                                            captureFrontSteering ? &frontSteering : 0, trackLamp);
             if (captureFrontSteering)
             {
@@ -4926,7 +4928,7 @@ static const char carVertex[] = "layout(location=0) in vec4 aPos; layout(locatio
                                 "vCarUV16=(aTex.w>>15)&1u;vHDUV=hdCarAtlasUV(aUV,vec2(offset),which!=0u,rearLampUV);"
                                 "vUV=uv16?mod(aUV*(255.0/256.0)+offset,256.0)+vec2(0.5):vec2(uvec2(((aTex.w&32768u)!=0u?round(aUV*(255.0/256.0)):aUV)+offset)&uvec2(255u))+vec2(0.5);vColor=vec4(mode==8u&&(flags&128u)!=0u?vec3(128.0/255.0):uDraw[5].rgb,1.0);\n"
                                 "uint semi=mode==0u?(aTex.z&2u)!=0u?aTex.y&1u:0u:(mode&8u)!=0u?aTex.y&1u:0u;\n"
-                                "if(uDraw[6].w>0.5&&mode==0u)semi=0u;vReflective=(aTex.z&1u)!=0u&&(info.z&3u)==0u?1.0:0.0;vLocalNormal=localNormal;vEnvironmentNormal=aN.xyz;vCarFlags=uvec3(mode,flags,aTex.y);\n"
+                                "if(uDraw[6].w>0.5&&mode==0u)semi=0u;vReflective=(aTex.z&1u)!=0u&&(aTex.z&256u)==0u&&(info.z&3u)==0u?1.0:0.0;vLocalNormal=localNormal;vEnvironmentNormal=aN.xyz;vCarFlags=uvec3(mode,flags,aTex.y);\n"
                                 "vDepth=c.z;vFog=vec2(0.0);vAtmospherePosition=c;vCarTex=uvec4(info.xy,semi,index<settings.z?1u:0u);uint hdPage=info.w&7u;if(hdPage>0u&&hdPage<=6u){vCarTex.w|=2u|(hdPage<<2)|(info.w&0xff00u)|(wheelShadowUV?64u:0u);if(index!=4u||(aTex.y&1u)==0u)vCarTex.w|=(meta(141u+index).y<<16)|(index>=19u?32u:0u);}vRegion=index<settings.z?ivec4(meta(198u+index)):ivec4(0);\n"
                                 "if(uDraw[6].x>2.5){uvec4 map=meta(197u);vUV=aUV+vec2(0.5);vColor=aColor/255.0;vCarTex=uvec4(map.xy,2u,1u); }\n"
                                 "float decal=uDraw[6].w>0.5?0.0:max(aExtra.w,(info.z&3u)!=0u?0.25:0.0);"
@@ -5452,7 +5454,8 @@ static bool hd_car_build(HdCarModel *car)
                 }
                 vertex->tex[0] = facet->textureIndex;
                 vertex->tex[1] = (uint16)facet->flag;
-                vertex->tex[2] = (uint16)envmap;
+                // Preserve the original overlay mode in the low bits.
+                vertex->tex[2] = (uint16)envmap | (hd_car_matte_top(facet->textureIndex, facet->flag) ? 256u : 0u);
                 vertex->tex[3] |= transformIndex;
             }
             if (car->type < 28 && hd_car_upright(index))
@@ -6207,7 +6210,8 @@ static void hd_cars_view(float phase, const MATRIXF *camera, const HdViewPose *v
                     ++hd_car_semi_draws;
                 }
                 sint32 envmap = car->type >= 28 ? 0x22 : hd_car_render_flags(index);
-                if (cubeRendering || hd_car_reflections_enabled == 0 || !car->envMapEnabled || (envmap & 1) == 0)
+                if (cubeRendering || hd_car_reflections_enabled == 0 || !car->envMapEnabled || (envmap & 1) == 0 ||
+                    hd_car_matte_top(source->textureIndex, source->flag))
                     continue;
                 if (cubeReady && hd_dynamic_reflections_enabled != 0)
                 {

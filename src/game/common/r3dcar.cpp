@@ -848,7 +848,8 @@ void R3DCar::Instantiate3DCar(Car::tObj *carObj, sint32 index)
     if (palCopy != 0)
         resizememadr(palCopy, ((carObj->render.palNum * 0x208)));
     sint32 country = (uint8)carObj->render.currentCountry >> 7;
-    if (carObj->render.medOnly != 0 && carType < 28 && FullDetailScene[country][carType] == 0)
+    if (carObj->render.medOnly != 0 && carType < 28 && FullDetailScene[country][carType] == 0 &&
+        ((carObj->carFlags & 4) != 0 || (carType != 1 && carType != 12)))
     {
         strcpy(bigname, Paths_Paths[24]);
         strcat(bigname, filename);

@@ -997,6 +997,10 @@ static int hd_frontend_draw_compare(const void *left, const void *right)
 {
     const HdFrontendDraw *a = (const HdFrontendDraw *)left;
     const HdFrontendDraw *b = (const HdFrontendDraw *)right;
+    // Paint the wheel wells behind the sill and tires. The solid arch depth
+    // mask would otherwise hide the lining even inside the transparent cutout.
+    if ((a->part == 3) != (b->part == 3))
+        return a->part == 3 ? -1 : 1;
     if (a->bucket != b->bucket)
         return a->bucket > b->bucket ? -1 : 1;
     if (a->part != b->part)
@@ -1011,8 +1015,9 @@ static bool hd_frontend_interior(sint32 part)
 
 static bool hd_frontend_body_occludes(sint32 part)
 {
-    // Brake and indicator quads must not show through the opposite side.
-    return part == 16 || part == 17 || part == 25 || part == 26 ||
+    // Test the undertray, bumpers, rear lights and exhaust against the near side.
+    return part == 2 || part == 12 || part == 13 || part == 16 || part == 17 ||
+        part == 19 || part == 20 || part == 25 || part == 26 ||
         part == 32 || part == 33;
 }
 
@@ -1025,7 +1030,8 @@ static bool hd_frontend_car_draws(sint32 index, HdFrontendModel *model, uint32 c
         const HdFrontendDraw *draw = menuDraws + drawIndex;
         const sint32 partIndex = draw->part;
         const bool body = partIndex == 0 || partIndex == 41 || partIndex == 42;
-        const bool depthWriter = body || (useInteriorDepth && hd_frontend_interior(partIndex));
+        const bool wheel = partIndex >= 49 && partIndex <= 56;
+        const bool depthWriter = body || wheel || (useInteriorDepth && hd_frontend_interior(partIndex));
         if ((pass == MENU_CAR_MIRROR_LAYER) != draw->foregroundMirror)
             continue;
         if (pass == MENU_CAR_DEPTH_PASS && !depthWriter)
@@ -1033,9 +1039,10 @@ static bool hd_frontend_car_draws(sint32 index, HdFrontendModel *model, uint32 c
         if (pass == MENU_CAR_ALPHA_PASS && (!draw->hdGlass || !draw->hdAtlasAlpha))
             continue;
 
-        // Keep the original layer order for decals, lights and other surface details
+        // Opaque wheel texels block the far body. Keep wheel paint independent
+        // of the solid arch mask so it remains visible inside the cutout.
         const bool depthTest = pass != MENU_CAR_PAINT_LAYER || hd_frontend_body_occludes(partIndex) ||
-            (useInteriorDepth && depthWriter);
+            body || (useInteriorDepth && hd_frontend_interior(partIndex));
         HdFrontendGeometry *part = model->parts + partIndex;
         float uniforms[12][4] = {0};
         memcpy(uniforms, source->matrices[partIndex], sizeof(source->matrices[partIndex]));
@@ -1061,7 +1068,8 @@ static bool hd_frontend_car_draws(sint32 index, HdFrontendModel *model, uint32 c
         hd_frontend_reflection_uniforms(&uniforms[11][1], source->reflected);
         for (sint32 effect = 0; effect < (pass < 0 ? 2 : 1); ++effect)
         {
-            if (effect != 0 && ((source->envmap[partIndex] & 1) == 0 || hd_frontend_environment_enabled == 0))
+            if (effect != 0 && ((source->envmap[partIndex] & 1) == 0 || hd_frontend_environment_enabled == 0 ||
+                hd_car_matte_top(part->vertices[draw->first].tex[0], part->vertices[draw->first].tex[1])))
                 continue;
             uniforms[5][0] = (float)effect;
             const sint32 first = pass < 0 ? 0 : pass;
@@ -1155,7 +1163,8 @@ static bool hd_frontend_car(sint32 index)
         HdFrontendGeometry *part = model->parts + partIndex;
         if (part->count == 0)
             continue;
-        needsBodyDepth = needsBodyDepth || hd_frontend_body_occludes(partIndex);
+        needsBodyDepth = needsBodyDepth || hd_frontend_body_occludes(partIndex) ||
+            (partIndex >= 49 && partIndex <= 56);
         if (part->mesh == 0)
         {
             part->mesh = vid_mesh_create_hd(part->count);
